@@ -46,9 +46,42 @@ const BASE_DIMENSIONS = [
 
 const BASE_DIMENSION_IDS = new Set(BASE_DIMENSIONS.map(d => d.id));
 
+// Helper to check if a column is specifically excluded from Heatmap and Bubble Plot options
+const isExcludedHeatmapColumn = (key) => {
+  if (!key) return false;
+  const k = String(key).trim().toLowerCase();
+  const normalized = k.replace(/[\s\-_/]/g, '');
+
+  // 規範：熱圖與氣泡圖的所有可選項目選單不要包含 "Assignee/Applicant" 與 "Assignee - Original - Country/Region"
+  // （此兩欄位專用於專利申請國與專利所屬國分析）
+  if (
+    normalized === 'assigneeapplicant' ||
+    normalized === 'applicantassignee' ||
+    normalized === 'assigneeoriginalcountryregion' ||
+    normalized === 'assigneeoriginalcountry'
+  ) {
+    return true;
+  }
+  if (
+    k === 'assignee/applicant' ||
+    k === 'assignee / applicant' ||
+    k === 'applicant / assignee' ||
+    k === 'applicant/assignee' ||
+    k === 'assignee - original - country/region' ||
+    k === 'assignee - original - country / region' ||
+    k === 'assignee-original-country/region' ||
+    k.includes('assignee/applicant') ||
+    k.includes('assignee - original - country/region')
+  ) {
+    return true;
+  }
+  return false;
+};
+
 // Helper to check if a column is a required core column or system metadata
 const isCoreRequiredColumn = (key) => {
   if (!key) return true;
+  if (isExcludedHeatmapColumn(key)) return true;
   const k = String(key).trim().toLowerCase();
 
   // Exact system/metadata keys or short ambiguous names that should match strictly
@@ -80,7 +113,7 @@ const getAvailableDimensions = (patents) => {
   patents.forEach(p => {
     Object.keys(p).forEach(rawKey => {
       const key = String(rawKey).trim();
-      if (!BASE_DIMENSION_IDS.has(key) && !isCoreRequiredColumn(key)) {
+      if (!BASE_DIMENSION_IDS.has(key) && !isCoreRequiredColumn(key) && !isExcludedHeatmapColumn(key)) {
         excelKeys.add(key);
       }
     });
@@ -925,7 +958,7 @@ const HeatmapView = ({ treeData, onCaptureReady, authState }) => {
         yanchor: 'top',
         font: {
           family: 'Outfit, Inter, system-ui, sans-serif',
-          size: 14,
+          size: 16,
           color: theme === 'dark' ? '#cbd5e1' : '#1e293b',
           weight: 'bold'
         }
@@ -1006,7 +1039,7 @@ const HeatmapView = ({ treeData, onCaptureReady, authState }) => {
       const midY = (g.startIdx + g.endIdx) / 2;
       const formattedParent = formatDimensionValue(g.parent, parentDim);
       annotations.push({
-        x: -0.25,
+        x: -0.24,
         y: matrixData.y[Math.round(midY)] !== undefined ? (g.startIdx === g.endIdx ? matrixData.y[g.startIdx] : midY) : midY,
         xref: 'paper',
         yref: 'y',
@@ -1016,7 +1049,7 @@ const HeatmapView = ({ treeData, onCaptureReady, authState }) => {
         yanchor: 'middle',
         font: {
           family: 'Outfit, Inter, system-ui, sans-serif',
-          size: 14,
+          size: 15,
           color: theme === 'dark' ? '#cbd5e1' : '#1e293b',
           weight: 'bold'
         }
@@ -1030,7 +1063,7 @@ const HeatmapView = ({ treeData, onCaptureReady, authState }) => {
           y0: sepY,
           y1: sepY,
           xref: 'paper',
-          x0: -0.25,
+          x0: -0.23,
           x1: 0, // Stops exactly at left border of plot area (does NOT draw inside chart)
           line: {
             color: theme === 'dark' ? 'rgba(148, 163, 184, 0.45)' : 'rgba(203, 213, 225, 0.9)', // Light gray
@@ -1788,8 +1821,8 @@ const HeatmapView = ({ treeData, onCaptureReady, authState }) => {
 
               const plotLayout = {
                 title: {
-                  text: `${yAxisDims.join(' > ')} vs ${xAxisDims.join(' > ')}${chartType === 'bubble' ? ' (氣泡大小表專利件數)' : ''}`,
-                  font: { family: 'Outfit, Inter, system-ui, sans-serif', size: 16, color: theme === 'dark' ? '#cbd5e1' : '#1e293b' }
+                  text: `<b>${yAxisDims.join(' > ')} vs ${xAxisDims.join(' >> ')}${chartType === 'bubble' ? ' (氣泡大小表專利件數)' : ''}<b>`,
+                  font: { family: 'Outfit, Inter, system-ui, sans-serif', size: 20, color: theme === 'dark' ? '#cbd5e1' : '#1e293b' }
                 },
                 autosize: true,
                 paper_bgcolor: 'rgba(0,0,0,0)',
@@ -1809,7 +1842,7 @@ const HeatmapView = ({ treeData, onCaptureReady, authState }) => {
                   ticktext: xTickText,
                   automargin: true,
                   tickangle: isX2Level ? -90 : -45,
-                  tickfont: { family: 'Outfit, Inter, system-ui, sans-serif', size: 13, color: theme === 'dark' ? '#94a3b8' : '#334155' },
+                  tickfont: { family: 'Outfit, Inter, system-ui, sans-serif', size: 14, color: theme === 'dark' ? '#94a3b8' : '#334155' },
                   gridcolor: theme === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)',
                   zeroline: false
                 },
@@ -1821,7 +1854,7 @@ const HeatmapView = ({ treeData, onCaptureReady, authState }) => {
                   tickvals: matrixData.y,
                   ticktext: yTickText,
                   automargin: true,
-                  tickfont: { family: 'Outfit, Inter, system-ui, sans-serif', size: 13, color: theme === 'dark' ? '#94a3b8' : '#334155' },
+                  tickfont: { family: 'Outfit, Inter, system-ui, sans-serif', size: 14, color: theme === 'dark' ? '#94a3b8' : '#334155' },
                   gridcolor: theme === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)',
                   zeroline: false
                 },

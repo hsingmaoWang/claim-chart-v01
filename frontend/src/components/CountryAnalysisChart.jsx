@@ -190,6 +190,22 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
       'country code', '申請國別', '公開國別', '國別', 'Country', 'country'
     ]);
 
+    const assigneeCountryRegionKey = findFieldKeyCaseInsensitive(sample, [
+      'Assignee - Original - Country/Region',
+      'Assignee - Original - Country / Region',
+      'Assignee - Original - Country/ Region',
+      'Assignee - Original - Country /Region',
+      'Assignee-Original-Country/Region',
+      'Assignee Original Country/Region',
+      'Assignee - Original - Country',
+      'Assignee - Country/Region',
+      'Assignee Country/Region',
+      'Assignee Country',
+      '申請人國別',
+      '申請人國家',
+      '專利權人國別'
+    ]);
+
     const assigneeKey = findFieldKeyCaseInsensitive(sample, [
       'Assignee/Applicant', 'Assignee / Applicant', 'Applicant / Assignee', 'Assignee', 'Applicant',
       '申請人', '專利權人', '受讓人', 'Original Assignee', 'Standardized Assignee'
@@ -205,6 +221,7 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
       pubDate: pubDateKey,
       familyId: familyIdKey,
       pubCountry: pubCountryKey,
+      assigneeCountryRegion: assigneeCountryRegionKey,
       assignee: assigneeKey,
       title: titleKey
     };
@@ -382,7 +399,7 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
     const isAppMode = chartSubtype === 'application';
     const activePatents = isAppMode ? mergedPatents : familyRepresentativePatents;
     const unit = isAppMode ? '件' : '案';
-    const { pubNum: pubNumKey, pubCountry: pubCountryKey, assignee: assigneeKey } = columnKeys;
+    const { pubNum: pubNumKey, pubCountry: pubCountryKey, assigneeCountryRegion: assigneeCountryRegionKey, assignee: assigneeKey } = columnKeys;
 
     if (!activePatents || activePatents.length === 0) {
       return {
@@ -459,7 +476,8 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
       });
     } else {
       // 所屬國分析
-      if (!assigneeKey) {
+      // 若上傳 Excel 包含 "Assignee - Original - Country/Region" 欄位，優先以其內容判斷；若無，維持以 "Assignee/Applicant" 欄位內容判斷
+      if (!assigneeKey && !assigneeCountryRegionKey) {
         return {
           unit,
           total: activePatents.length,
@@ -469,7 +487,7 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
           unknownCount: activePatents.length,
           unknownItems: [],
           hasMissingField: true,
-          missingFieldName: 'Assignee/Applicant (申請人/專利權人)'
+          missingFieldName: 'Assignee - Original - Country/Region 或 Assignee/Applicant (申請人/專利權人)'
         };
       }
 
@@ -484,20 +502,37 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
           }
         }
 
-        const rawAssignee = p[assigneeKey];
-        const cCode = parseAssigneeCountry(rawAssignee);
+        // 專利所屬國判定邏輯：
+        // 優先以 "Assignee - Original - Country/Region" 欄位內容進行目前規則判斷
+        // 若優先欄位無值或未能識別出國別，且存在 "Assignee/Applicant"，則備援以 "Assignee/Applicant" 判斷
+        // 若檔案未包含 "Assignee - Original - Country/Region"，則維持以 "Assignee/Applicant" 判斷
+        let cCode = null;
+        if (assigneeCountryRegionKey) {
+          const rawCountryRegion = p[assigneeCountryRegionKey];
+          cCode = parseAssigneeCountry(rawCountryRegion);
+          if (!cCode && assigneeKey) {
+            const rawAssignee = p[assigneeKey];
+            cCode = parseAssigneeCountry(rawAssignee);
+          }
+        } else if (assigneeKey) {
+          const rawAssignee = p[assigneeKey];
+          cCode = parseAssigneeCountry(rawAssignee);
+        }
+
         if (cCode) {
           counts[cCode] = (counts[cCode] || 0) + 1;
         } else {
           unknownCount++;
           const pubNo = pubNumKey && p[pubNumKey] !== undefined && p[pubNumKey] !== null ? String(p[pubNumKey]).trim() : '';
-          const rawAss = rawAssignee !== undefined && rawAssignee !== null ? String(rawAssignee).trim() : '';
+          const rawAss = assigneeKey && p[assigneeKey] !== undefined && p[assigneeKey] !== null ? String(p[assigneeKey]).trim() : '';
+          const rawCR = assigneeCountryRegionKey && p[assigneeCountryRegionKey] !== undefined && p[assigneeCountryRegionKey] !== null ? String(p[assigneeCountryRegionKey]).trim() : '';
           const title = (columnKeys.title && p[columnKeys.title]) || p['Title'] || p['專利名稱'] || p['title'] || p['Invention Title'] || '';
           const appNo = columnKeys.appNum && p[columnKeys.appNum] !== undefined && p[columnKeys.appNum] !== null ? String(p[columnKeys.appNum]).trim() : '';
           unknownItems.push({
             patent: p,
             pubNum: pubNo,
-            rawAssignee: rawAss,
+            rawAssignee: rawAss || rawCR,
+            rawCountryRegion: rawCR,
             title: title,
             appNum: appNo,
             itemKey: pubNo || appNo || `ass_unknown_${unknownCount}`
@@ -711,7 +746,7 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
         projection: {
           type: 'natural earth'
         },
-        bgcolor: 'transparent',
+        bgcolor: isDark ? '#0f172a' : '#ffffff',
         lakecolor: isDark ? '#0f172a' : '#f8fafc',
         landcolor: isDark ? '#1e293b' : '#f1f5f9',
         showland: true,
@@ -720,8 +755,8 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
         countrycolor: isDark ? '#334155' : '#e2e8f0',
         countrywidth: 0.6
       },
-      paper_bgcolor: 'transparent',
-      plot_bgcolor: 'transparent',
+      paper_bgcolor: isDark ? '#0f172a' : '#ffffff',
+      plot_bgcolor: isDark ? '#0f172a' : '#ffffff',
       margin: { l: 0, r: 0, t: 55, b: 20 },
       autosize: true
     };
@@ -988,8 +1023,9 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
       setSaveSuccessMsg(`成功為 ${modifiedCount} 件專利標註申請國！申請國分析圖已重新計算。`);
     } else {
       // ────────── 所屬國分類更新 ──────────
-      if (!assigneeKey) {
-        alert('無法定位專利清單中的申請人欄位');
+      const { assigneeCountryRegion: assigneeCountryRegionKey, assignee: assigneeKey } = columnKeys;
+      if (!assigneeKey && !assigneeCountryRegionKey) {
+        alert('無法定位專利清單中的申請人或國別欄位');
         return;
       }
 
@@ -1000,8 +1036,11 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
         const pAppNum = appNumKey && p[appNumKey] !== undefined && p[appNumKey] !== null
           ? String(p[appNumKey]).trim().toUpperCase()
           : '';
-        const pRawAssignee = p[assigneeKey] !== undefined && p[assigneeKey] !== null
+        const pRawAssignee = assigneeKey && p[assigneeKey] !== undefined && p[assigneeKey] !== null
           ? String(p[assigneeKey]).trim()
+          : '';
+        const pRawCountryRegion = assigneeCountryRegionKey && p[assigneeCountryRegionKey] !== undefined && p[assigneeCountryRegionKey] !== null
+          ? String(p[assigneeCountryRegionKey]).trim()
           : '';
 
         let targetCode = null;
@@ -1014,22 +1053,41 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
         }
 
         if (targetCode) {
-          const updatedAssignee = appendCountryCodeToAssignee(pRawAssignee, targetCode);
-          if (updatedAssignee !== pRawAssignee) {
-            modifiedCount++;
-            // 記錄此次編輯
-            editRecords.push({
-              pub_num: pPubNum || null,
-              app_num: pAppNum || null,
-              field_name: assigneeKey,
-              old_value: pRawAssignee,
-              new_value: updatedAssignee,
-              mode: 'assignee'
-            });
-            return {
-              ...p,
-              [assigneeKey]: updatedAssignee
-            };
+          if (assigneeCountryRegionKey) {
+            // 優先更新 Assignee - Original - Country/Region 欄位
+            if (pRawCountryRegion !== targetCode) {
+              modifiedCount++;
+              editRecords.push({
+                pub_num: pPubNum || null,
+                app_num: pAppNum || null,
+                field_name: assigneeCountryRegionKey,
+                old_value: pRawCountryRegion,
+                new_value: targetCode,
+                mode: 'assignee'
+              });
+              return {
+                ...p,
+                [assigneeCountryRegionKey]: targetCode
+              };
+            }
+          } else if (assigneeKey) {
+            // 無該欄位時維持寫入 Assignee/Applicant 欄位
+            const updatedAssignee = appendCountryCodeToAssignee(pRawAssignee, targetCode);
+            if (updatedAssignee !== pRawAssignee) {
+              modifiedCount++;
+              editRecords.push({
+                pub_num: pPubNum || null,
+                app_num: pAppNum || null,
+                field_name: assigneeKey,
+                old_value: pRawAssignee,
+                new_value: updatedAssignee,
+                mode: 'assignee'
+              });
+              return {
+                ...p,
+                [assigneeKey]: updatedAssignee
+              };
+            }
           }
         }
         return p;
@@ -1240,7 +1298,14 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
                 displayModeBar: true,
                 displaylogo: false,
                 scrollZoom: true,
-                modeBarButtonsToRemove: ['lasso2d', 'select2d']
+                modeBarButtonsToRemove: ['lasso2d', 'select2d'],
+                toImageButtonOptions: {
+                  format: 'png',
+                  filename: `patent_country_${chartSubtype === 'application' ? '申請國' : '所屬國'}分析圖_${isDark ? 'night' : 'day'}`,
+                  height: 700,
+                  width: 1200,
+                  scale: 2
+                }
               }}
               style={{ width: '100%', height: '100%', minHeight: '620px' }}
             />
@@ -1723,7 +1788,18 @@ const CountryAnalysisChart = ({ treeData, onCaptureReady, authState, onUpdatePat
                             {item.pubNum || (item.appNum ? `申請號: ${item.appNum}` : '-')}
                           </td>
                           <td style={{ padding: '0.6rem 0.75rem', color: isDark ? '#e2e8f0' : '#1e293b', wordBreak: 'break-word' }}>
-                            {item.rawAssignee || <span style={{ color: '#ef4444', fontStyle: 'italic' }}>空白未註明</span>}
+                            {item.rawAssignee ? (
+                              <div>
+                                <div>{item.rawAssignee}</div>
+                                {item.rawCountryRegion && item.rawCountryRegion !== item.rawAssignee && (
+                                  <div style={{ fontSize: '0.75rem', color: isDark ? '#94a3b8' : '#64748b', marginTop: '0.15rem' }}>
+                                    國別欄位: {item.rawCountryRegion}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              item.rawCountryRegion || <span style={{ color: '#ef4444', fontStyle: 'italic' }}>空白未註明</span>
+                            )}
                           </td>
                           <td style={{ padding: '0.6rem 0.75rem', color: isDark ? '#94a3b8' : '#64748b', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.title}>
                             {item.title || '-'}

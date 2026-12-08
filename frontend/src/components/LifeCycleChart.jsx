@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import createPlotlyComponent from 'react-plotly.js/factory';
 import Plotly from 'plotly.js-dist-min';
-import { TrendingUp, Users, FileText, Info, Sun, Moon, AlertTriangle } from 'lucide-react';
+import { TrendingUp, Users, FileText, Info, Sun, Moon, AlertTriangle, Sliders, RotateCcw, X, ArrowUp, ArrowDown, ArrowLeft, ArrowRight } from 'lucide-react';
 
 const Plot = createPlotlyComponent(Plotly);
 
@@ -100,6 +100,10 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
   const plotRef = useRef(null);
   // Theme state: 'light' or 'dark'
   const [theme, setTheme] = useState('light');
+
+  // 方案 C: 手動調整年份標籤位移記錄 { [groupKey]: { ax: number, ay: number } }
+  const [manualOffsets, setManualOffsets] = useState({});
+  const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false);
 
   // Extract raw patents from treeData
   const rawPatents = useMemo(() => {
@@ -352,17 +356,311 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
 
   const { yearlyList, totalCases, totalAssignees, missingOptimizedAssignee } = lifeCycleData;
 
+  // 方案 B：依照 (x, y) 座標點分組，若有重疊年份則合併文字標籤
+  const coordGroups = useMemo(() => {
+    const map = new Map();
+    if (!yearlyList || yearlyList.length === 0) return map;
+    yearlyList.forEach((pt, idx) => {
+      const key = `${pt.x},${pt.y}`;
+      if (!map.has(key)) {
+        map.set(key, []);
+      }
+      map.get(key).push(idx);
+    });
+    return map;
+  }, [yearlyList]);
+
+  // 各群組代表資料項目清單 (合併年份標籤、座標、代表色等)
+  const groupItems = useMemo(() => {
+    if (!yearlyList || yearlyList.length === 0) return [];
+    const items = [];
+    let groupIdx = 0;
+    coordGroups.forEach((indices) => {
+      const firstIdx = indices[0];
+      const pt = yearlyList[firstIdx];
+      const years = indices.map((i) => yearlyList[i].year);
+      const yearsStr = years.join(', ');
+      // 需求 2：每一組同 (x, y) 座標點統一賦予群組代表色，徹底解決多點重疊導致 marker 與引線顏色不一的問題
+      const color = POINT_COLORS[groupIdx % POINT_COLORS.length];
+      groupIdx++;
+      items.push({
+        groupKey: yearsStr,
+        years,
+        yearsStr,
+        indices,
+        x: pt.x,
+        y: pt.y,
+        color
+      });
+    });
+    return items;
+  }, [coordGroups, yearlyList]);
+
+  // 位移微調與重設輔助函式
+  const nudgeOffset = useCallback((groupKey, deltaX, deltaY) => {
+    setManualOffsets((prev) => {
+      const cur = prev[groupKey] || { ax: 0, ay: -24 };
+      return {
+        ...prev,
+        [groupKey]: {
+          ax: cur.ax + deltaX,
+          ay: cur.ay + deltaY
+        }
+      };
+    });
+  }, []);
+
+  const resetSingleOffset = useCallback((groupKey) => {
+    setManualOffsets((prev) => {
+      const next = { ...prev };
+      delete next[groupKey];
+      return next;
+    });
+  }, []);
+
+  const resetAllOffsets = useCallback(() => {
+    setManualOffsets({});
+  }, []);
+
+  const hasAnyOffset = useMemo(() => {
+    return Object.values(manualOffsets).some(
+      (off) => Math.abs(off.ax - 0) > 1 || Math.abs(off.ay - (-24)) > 1
+    );
+  }, [manualOffsets]);
+
+  // 需求 3：短引線改為虛線之 DOM 輔助處理
+  const applyDashedArrows = useCallback(() => {
+    const container = plotRef.current;
+    if (!container) return;
+    const paths = container.querySelectorAll('.annotation-arrow-g path');
+    paths.forEach((p) => {
+      p.setAttribute('stroke-dasharray', '4, 3');
+      p.style.strokeDasharray = '4px 3px';
+    });
+  }, []);
+
+  // 方案 C：將年份標籤轉為 Plotly Layout Annotations，支援手動拖曳/微調與短引線
+  const isDark = theme === 'dark';
+  const yearAnnotations = useMemo(() => {
+    const list = [];
+    const defaultAx = 0;
+    const defaultAy = -24;
+
+    groupItems.forEach((item) => {
+      const offset = manualOffsets[item.groupKey] || { ax: defaultAx, ay: defaultAy };
+      // 判斷是否有位移 (偏離預設位置大於 1px 則視為有位移)
+      const hasOffset = Math.abs(offset.ax - defaultAx) > 1 || Math.abs(offset.ay - defaultAy) > 1;
+
+      // 需求 4：年份超過 3 個的標籤，寫到下一行，每行最多 3 個年份
+      const chunks = [];
+      for (let i = 0; i < item.years.length; i += 3) {
+        chunks.push(item.years.slice(i, i + 3).join(', '));
+      }
+      const labelText = chunks.map(chunk => `<b>${chunk}</b>`).join('<br>');
+
+      list.push({
+        x: item.x,
+        y: item.y,
+        xref: 'x',
+        yref: 'y',
+        text: labelText,
+        showarrow: true,
+        // 需求 2：有位移才出現短引線，短引線顏色同 marker 顏色 (item.color)
+        arrowcolor: hasOffset ? item.color : 'rgba(0, 0, 0, 0)',
+        arrowwidth: hasOffset ? 1.6 : 0,
+        arrowhead: 0, // 直線引線無大箭頭
+        standoff: 7,  // 距離資料點圓心邊緣的間隙
+        startstandoff: 0,
+        ax: offset.ax,
+        ay: offset.ay,
+        axref: 'pixel',
+        ayref: 'pixel',
+        font: {
+          family: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+          size: 13,
+          color: isDark ? '#f8fafc' : '#1e293b'
+        },
+        // 需求 1：所有標籤不要有外框跟標籤底色(或設為透明)
+        bgcolor: 'rgba(0, 0, 0, 0)',
+        bordercolor: 'rgba(0, 0, 0, 0)',
+        borderwidth: 0,
+        borderpad: 0,
+        captureevents: true,
+        name: item.groupKey
+      });
+    });
+
+    return list;
+  }, [groupItems, manualOffsets, isDark]);
+
+  // 1. 攔截 XMLSerializer.serializeToString，確保不論是照相機按鈕還是下載按鈕輸出 PNG 時，
+  // 離屏重新渲染的 SVG 都能保留引線的虛線屬性 (stroke-dasharray) 與內嵌樣式
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.XMLSerializer) return;
+    const origSerialize = window.XMLSerializer.prototype.serializeToString;
+
+    window.XMLSerializer.prototype.serializeToString = function (node) {
+      if (node && node.querySelectorAll) {
+        try {
+          const arrowPaths = node.querySelectorAll('.annotation-arrow-g path');
+          if (arrowPaths && arrowPaths.length > 0) {
+            arrowPaths.forEach((p) => {
+              p.setAttribute('stroke-dasharray', '5, 4');
+              p.style.setProperty('stroke-dasharray', '5px 4px', 'important');
+            });
+
+            if (!node.querySelector('style[data-arrow-dash]')) {
+              const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+              styleEl.setAttribute('data-arrow-dash', 'true');
+              styleEl.textContent = '.annotation-arrow-g path { stroke-dasharray: 5px 4px !important; }';
+              node.insertBefore(styleEl, node.firstChild);
+            }
+          }
+        } catch (e) {
+          console.warn('Error applying dashed arrows in XMLSerializer hook:', e);
+        }
+      }
+      return origSerialize.call(this, node);
+    };
+
+    return () => {
+      window.XMLSerializer.prototype.serializeToString = origSerialize;
+    };
+  }, []);
+
+  // 2. 全局 MutationObserver 監聽 document.body 中的任何圖表與離屏元素，即時為引線注入虛線屬性
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+
+    const applyDashesToAll = () => {
+      const paths = document.querySelectorAll('.annotation-arrow-g path');
+      paths.forEach((p) => {
+        p.setAttribute('stroke-dasharray', '5, 4');
+        p.style.setProperty('stroke-dasharray', '5px 4px', 'important');
+      });
+
+      const svgs = document.querySelectorAll('svg.main-svg');
+      svgs.forEach((svg) => {
+        if (!svg.querySelector('style[data-arrow-dash]')) {
+          const s = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+          s.setAttribute('data-arrow-dash', 'true');
+          s.textContent = '.annotation-arrow-g path { stroke-dasharray: 5px 4px !important; }';
+          svg.insertBefore(s, svg.firstChild);
+        }
+      });
+    };
+
+    applyDashesToAll();
+
+    const observer = new MutationObserver((mutations) => {
+      let needsApply = false;
+      for (const m of mutations) {
+        if (m.addedNodes.length > 0) {
+          needsApply = true;
+          break;
+        }
+      }
+      if (needsApply) {
+        applyDashesToAll();
+      }
+    });
+
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [yearAnnotations]);
+
+  useEffect(() => {
+    applyDashedArrows();
+    const timer = setTimeout(applyDashedArrows, 80);
+    return () => clearTimeout(timer);
+  }, [yearAnnotations, applyDashedArrows]);
+
+  // 滑鼠拖曳標籤 Relayout 處理
+  const handleRelayout = useCallback(
+    (e) => {
+      if (!e) return;
+      let changed = false;
+      const updates = {};
+
+      Object.keys(e).forEach((key) => {
+        const match = key.match(/^annotations\[(\d+)\]\.(ax|ay)$/);
+        if (match) {
+          const idx = parseInt(match[1], 10);
+          const prop = match[2];
+          const val = Math.round(Number(e[key]));
+          const item = groupItems[idx];
+          if (item) {
+            const k = item.groupKey;
+            if (!updates[k]) {
+              const cur = manualOffsets[k] || { ax: 0, ay: -24 };
+              updates[k] = { ...cur };
+            }
+            updates[k][prop] = val;
+            changed = true;
+          }
+        }
+      });
+
+      if (changed) {
+        setManualOffsets((prev) => ({
+          ...prev,
+          ...updates
+        }));
+      }
+
+      setTimeout(applyDashedArrows, 50);
+    },
+    [groupItems, manualOffsets, applyDashedArrows]
+  );
+
   // Prepare Plotly data traces based on theme
   const plotlyData = useMemo(() => {
     if (!yearlyList || yearlyList.length === 0) return [];
 
     const xCoords = yearlyList.map(pt => pt.x);
     const yCoords = yearlyList.map(pt => pt.y);
-    const labels = yearlyList.map(pt => String(pt.year));
-    const colors = yearlyList.map((pt, idx) => POINT_COLORS[idx % POINT_COLORS.length]);
-    const customData = yearlyList.map(pt => [pt.x1, pt.y1]);
 
-    const isDark = theme === 'dark';
+    // 需求 2：解決多年份時 marker 顏色重疊問題
+    // 該同座標群組內的所有 marker 一律賦予相同的代表色 (group.color)
+    const colors = new Array(yearlyList.length);
+    groupItems.forEach((group) => {
+      group.indices.forEach((idx) => {
+        colors[idx] = group.color;
+      });
+    });
+
+    const hoverTexts = new Array(yearlyList.length);
+
+    coordGroups.forEach((indices) => {
+      if (indices.length === 1) {
+        const i = indices[0];
+        const pt = yearlyList[i];
+        hoverTexts[i] =
+          `<b>申請年：${pt.year}</b><br>` +
+          `專利權人數 (移動平均): <b>${pt.x}</b> (原始: ${pt.x1})<br>` +
+          `專利案數 (移動平均): <b>${pt.y}</b> (原始: ${pt.y1})`;
+      } else {
+        const yearsStr = indices.map(i => yearlyList[i].year).join(', ');
+        const details = indices.map(i => {
+          const pt = yearlyList[i];
+          return `• ${pt.year}年 原始數據: 專利權人數 <b>${pt.x1}</b>, 專利案數 <b>${pt.y1}</b>`;
+        }).join('<br>');
+
+        const firstPt = yearlyList[indices[0]];
+        const combinedHover =
+          `<b>申請年：${yearsStr}</b><br>` +
+          `專利權人數 (移動平均): <b>${firstPt.x}</b><br>` +
+          `專利案數 (移動平均): <b>${firstPt.y}</b><br>` +
+          `${details}`;
+
+        indices.forEach(i => {
+          hoverTexts[i] = combinedHover;
+        });
+      }
+    });
 
     // Trace 1: The smooth spline line connecting points in order of application year
     const lineTrace = {
@@ -380,19 +678,12 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
       showlegend: false
     };
 
-    // Trace 2: The distinct colored markers with year labels
+    // Trace 2: The distinct colored markers (年份標籤由 layout.annotations 呈現)
     const markerTrace = {
       type: 'scatter',
-      mode: 'markers+text',
+      mode: 'markers',
       x: xCoords,
       y: yCoords,
-      text: labels,
-      textposition: 'top center',
-      textfont: {
-        family: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-        size: 14,
-        color: isDark ? '#f8fafc' : '#334155'
-      },
       marker: {
         size: 12,
         color: colors,
@@ -401,17 +692,13 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
           width: 1.8
         }
       },
-      customdata: customData,
-      hovertemplate:
-        '<b>申請年：%{text}</b><br>' +
-        '專利權人數 (移動平均): <b>%{x}</b> (原始: %{customdata[0]})<br>' +
-        '專利案數 (移動平均): <b>%{y}</b> (原始: %{customdata[1]})' +
-        '<extra></extra>',
+      hovertext: hoverTexts,
+      hovertemplate: '%{hovertext}<extra></extra>',
       showlegend: false
     };
 
     return [lineTrace, markerTrace];
-  }, [yearlyList, theme]);
+  }, [yearlyList, coordGroups, isDark]);
 
   // Max bounds for axis layout with reasonable margin
   const maxX = useMemo(() => {
@@ -427,7 +714,6 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
   }, [yearlyList]);
 
   // Requirement 3: Y-axis height increased to 150% (height: 780px)
-  const isDark = theme === 'dark';
   const layout = useMemo(() => ({
     title: {
       text: '<b>專利技術生命週期圖</b>',
@@ -443,6 +729,8 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
     height: 780, // Requirement 3: 150% of original height (520px -> 780px)
     margin: { l: 85, r: 60, t: 80, b: 65 },
     paper_bgcolor: isDark ? '#0f172a' : '#ffffff',
+    plot_bgcolor: isDark ? '#0f172a' : '#ffffff',
+    annotations: yearAnnotations,
     plot_bgcolor: isDark ? '#0f172a' : '#ffffff',
     xaxis: {
       title: {
@@ -479,7 +767,7 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
       bordercolor: 'rgba(56, 189, 248, 0.5)',
       font: { color: '#ffffff', size: 12 }
     }
-  }), [maxX, maxY, isDark]);
+  }), [maxX, maxY, isDark, yearAnnotations]);
 
   if (missingOptimizedAssignee) {
     return (
@@ -603,7 +891,55 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          {/* 方案 C: 標籤手動微調與重設按鈕 */}
+          <button
+            title="微調年份標籤位置或以滑鼠直接在圖表拖曳"
+            onClick={() => setIsAdjustModalOpen(true)}
+            style={{
+              background: isDark ? 'rgba(30, 41, 59, 0.85)' : 'rgba(255, 255, 255, 0.9)',
+              border: `1px solid ${isDark ? 'rgba(255, 255, 255, 0.15)' : '#cbd5e1'}`,
+              color: isDark ? '#38bdf8' : '#0284c7',
+              borderRadius: '2rem',
+              padding: '0.35rem 0.85rem',
+              fontSize: '0.82rem',
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+              cursor: 'pointer',
+              transition: 'all 0.2s',
+              boxShadow: '0 1px 3px rgba(0,0,0,0.06)'
+            }}
+          >
+            <Sliders size={14} />
+            <span>標籤微調{hasAnyOffset ? ' (已自訂)' : ''}</span>
+          </button>
+
+          {hasAnyOffset && (
+            <button
+              title="重設所有年份標籤至預設位置"
+              onClick={resetAllOffsets}
+              style={{
+                background: isDark ? 'rgba(30, 41, 59, 0.85)' : 'rgba(255, 255, 255, 0.9)',
+                border: `1px solid ${isDark ? 'rgba(239, 68, 68, 0.4)' : '#fca5a5'}`,
+                color: '#ef4444',
+                borderRadius: '2rem',
+                padding: '0.35rem 0.85rem',
+                fontSize: '0.82rem',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                cursor: 'pointer',
+                transition: 'all 0.2s',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.06)'
+              }}
+            >
+              <RotateCcw size={14} />
+              <span>重設位置</span>
+            </button>
+          )}
 
           {/* Requirement 2: Exactly matching Day/Night Theme toggle button as other charts */}
           <div style={{
@@ -659,19 +995,325 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
 
       {/* Plotly Canvas Container - Requirement 3: Y-axis height increased to 150% (780px) */}
       <div style={{ minHeight: '780px', height: '780px', width: '100%', position: 'relative' }}>
+        <style>{`
+          .annotation-arrow-g path {
+            stroke-dasharray: 4px 3px !important;
+          }
+        `}</style>
         <Plot
           data={plotlyData}
           layout={layout}
+          onRelayout={handleRelayout}
+          onAfterPlot={applyDashedArrows}
           useResizeHandler={true}
           style={{ width: '100%', height: '100%' }}
           config={{
             responsive: true,
             displayModeBar: true,
             displaylogo: false,
-            modeBarButtonsToRemove: ['lasso2d', 'select2d']
+            modeBarButtonsToRemove: ['lasso2d', 'select2d'],
+            toImageButtonOptions: {
+              format: 'png',
+              filename: `technology_lifecycle_chart_${isDark ? 'night' : 'day'}`,
+              height: 780,
+              width: 1200,
+              scale: 2
+            },
+            edits: {
+              annotationPosition: true,
+              annotationTail: true,
+              annotationText: false,
+              axisTitleText: false,
+              titleText: false
+            }
           }}
         />
       </div>
+
+      {/* 方案 C: 年份標籤手動微調彈跳視窗 */}
+      {isAdjustModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0, 0, 0, 0.55)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem'
+          }}
+          onClick={() => setIsAdjustModalOpen(false)}
+        >
+          <div
+            style={{
+              background: isDark ? '#1e293b' : '#ffffff',
+              color: isDark ? '#f8fafc' : '#0f172a',
+              borderRadius: '0.75rem',
+              boxShadow: isDark
+                ? '0 20px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.1)'
+                : '0 20px 40px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.08)',
+              width: '100%',
+              maxWidth: '680px',
+              maxHeight: '85vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div
+              style={{
+                padding: '1rem 1.5rem',
+                borderBottom: `1px solid ${isDark ? 'rgba(255, 255, 255, 0.1)' : '#e2e8f0'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Sliders size={20} style={{ color: '#0ea5e9' }} />
+                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700 }}>
+                  年份標籤位置微調
+                </h3>
+              </div>
+              <button
+                onClick={() => setIsAdjustModalOpen(false)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: isDark ? '#94a3b8' : '#64748b',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: '4px'
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Note banner */}
+            <div
+              style={{
+                padding: '0.75rem 1.5rem',
+                background: isDark ? 'rgba(14, 165, 233, 0.1)' : '#f0f9ff',
+                borderBottom: `1px solid ${isDark ? 'rgba(14, 165, 233, 0.2)' : '#bae6fd'}`,
+                fontSize: '0.85rem',
+                color: isDark ? '#7dd3fc' : '#0369a1',
+                lineHeight: '1.5'
+              }}
+            >
+              💡 <strong>操作提示</strong>：您可<strong>直接在圖表上用滑鼠拖曳標籤</strong>調整位置；亦可在下方針對個別年份進行像素步進微調。<strong>有位移的標籤會自動出現與資料點同色的短引線</strong>。
+            </div>
+
+            {/* Content List */}
+            <div
+              style={{
+                padding: '1rem 1.5rem',
+                overflowY: 'auto',
+                flex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.65rem'
+              }}
+            >
+              {groupItems.map((item) => {
+                const defaultAx = 0;
+                const defaultAy = -24;
+                const off = manualOffsets[item.groupKey] || { ax: defaultAx, ay: defaultAy };
+                const hasOff = Math.abs(off.ax - defaultAx) > 1 || Math.abs(off.ay - defaultAy) > 1;
+
+                const btnStyle = {
+                  background: isDark ? '#334155' : '#ffffff',
+                  border: `1px solid ${isDark ? '#475569' : '#cbd5e1'}`,
+                  color: isDark ? '#f8fafc' : '#334155',
+                  borderRadius: '0.35rem',
+                  width: '28px',
+                  height: '28px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  padding: 0
+                };
+
+                return (
+                  <div
+                    key={item.groupKey}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '0.75rem',
+                      padding: '0.65rem 0.9rem',
+                      borderRadius: '0.5rem',
+                      background: isDark ? 'rgba(30, 41, 59, 0.6)' : '#f8fafc',
+                      border: `1px solid ${hasOff ? item.color : (isDark ? 'rgba(255,255,255,0.08)' : '#e2e8f0')}`,
+                      transition: 'all 0.2s'
+                    }}
+                  >
+                    {/* Left: Indicator & Name */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: '1 1 220px', minWidth: '180px' }}>
+                      <span
+                        style={{
+                          width: '12px',
+                          height: '12px',
+                          borderRadius: '50%',
+                          background: item.color,
+                          display: 'inline-block',
+                          flexShrink: 0,
+                          boxShadow: `0 0 6px ${item.color}88`
+                        }}
+                      />
+                      <span style={{ fontWeight: 600, fontSize: '0.92rem', wordBreak: 'break-word' }}>
+                        {item.yearsStr}
+                      </span>
+                      {hasOff ? (
+                        <span
+                          style={{
+                            fontSize: '0.72rem',
+                            padding: '2px 6px',
+                            borderRadius: '4px',
+                            background: `${item.color}22`,
+                            color: item.color,
+                            fontWeight: 600
+                          }}
+                        >
+                          已位移(引線顯示)
+                        </span>
+                      ) : (
+                        <span
+                          style={{
+                            fontSize: '0.72rem',
+                            padding: '2px 6px',
+                            borderRadius: '4px',
+                            background: isDark ? '#334155' : '#e2e8f0',
+                            color: isDark ? '#94a3b8' : '#64748b'
+                          }}
+                        >
+                          預設位置(無引線)
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Middle: Offset values badge */}
+                    <div style={{ fontSize: '0.82rem', color: isDark ? '#94a3b8' : '#64748b', fontFamily: 'monospace' }}>
+                      X: {off.ax > 0 ? `+${off.ax}` : off.ax}px, Y: {off.ay > 0 ? `+${off.ay}` : off.ay}px
+                    </div>
+
+                    {/* Right: Step Control Buttons */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                      <button
+                        title="向左移動 5px"
+                        onClick={() => nudgeOffset(item.groupKey, -5, 0)}
+                        style={btnStyle}
+                      >
+                        <ArrowLeft size={13} />
+                      </button>
+                      <button
+                        title="向右移動 5px"
+                        onClick={() => nudgeOffset(item.groupKey, 5, 0)}
+                        style={btnStyle}
+                      >
+                        <ArrowRight size={13} />
+                      </button>
+                      <button
+                        title="向上移動 5px"
+                        onClick={() => nudgeOffset(item.groupKey, 0, -5)}
+                        style={btnStyle}
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        title="向下移動 5px"
+                        onClick={() => nudgeOffset(item.groupKey, 0, 5)}
+                        style={btnStyle}
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+
+                      {hasOff && (
+                        <button
+                          title="重設此標籤至預設位置"
+                          onClick={() => resetSingleOffset(item.groupKey)}
+                          style={{
+                            ...btnStyle,
+                            color: '#ef4444',
+                            borderColor: isDark ? 'rgba(239, 68, 68, 0.4)' : '#fca5a5',
+                            marginLeft: '4px'
+                          }}
+                        >
+                          <RotateCcw size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Footer */}
+            <div
+              style={{
+                padding: '0.85rem 1.5rem',
+                borderTop: `1px solid ${isDark ? 'rgba(255, 255, 255, 0.1)' : '#e2e8f0'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                background: isDark ? 'rgba(15, 23, 42, 0.5)' : '#f8fafc'
+              }}
+            >
+              <button
+                onClick={resetAllOffsets}
+                disabled={!hasAnyOffset}
+                style={{
+                  background: 'transparent',
+                  border: `1px solid ${hasAnyOffset ? (isDark ? '#ef4444' : '#dc2626') : (isDark ? '#475569' : '#cbd5e1')}`,
+                  color: hasAnyOffset ? (isDark ? '#f87171' : '#dc2626') : (isDark ? '#64748b' : '#94a3b8'),
+                  padding: '0.4rem 0.9rem',
+                  borderRadius: '0.4rem',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  cursor: hasAnyOffset ? 'pointer' : 'not-allowed',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  opacity: hasAnyOffset ? 1 : 0.6
+                }}
+              >
+                <RotateCcw size={14} />
+                <span>全部重設</span>
+              </button>
+
+              <button
+                onClick={() => setIsAdjustModalOpen(false)}
+                style={{
+                  background: '#0ea5e9',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '0.45rem 1.2rem',
+                  borderRadius: '0.4rem',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  boxShadow: '0 2px 4px rgba(14, 165, 233, 0.3)'
+                }}
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Collapsible/Compact Yearly Data Breakdown Accordion */}
       <details style={{
@@ -689,7 +1331,7 @@ const LifeCycleChart = ({ treeData, onCaptureReady, authState }) => {
             <thead style={{ position: 'sticky', top: 0, zIndex: 2 }}>
               <tr style={{ color: isDark ? '#f8fafc' : '#1e293b' }}>
                 <th style={{ position: 'sticky', top: 0, zIndex: 2, background: isDark ? '#334155' : '#b3d1f8ff', padding: '0.45rem 0.6rem', border: `1px solid ${isDark ? '#475569' : '#cbd5e1'}`, boxShadow: isDark ? '0 1px 2px rgba(0,0,0,0.4)' : '0 1px 2px rgba(0,0,0,0.08)' }}>申請年</th>
-                <th style={{ position: 'sticky', top: 0, zIndex: 2, background: isDark ? '#334155' : '#b3d1f8ff', padding: '0.45rem 0.6rem', border: `1px solid ${isDark ? '#475569' : '#cbd5e1'}`, boxShadow: isDark ? '0 1px 2px rgba(0,0,0,0.4)' : '0 1px 2px rgba(0,0,0,0.08)' }}>原始專利權人數 (x1, 人次)</th>
+                <th style={{ position: 'sticky', top: 0, zIndex: 2, background: isDark ? '#334155' : '#b3d1f8ff', padding: '0.45rem 0.6rem', border: `1px solid ${isDark ? '#475569' : '#cbd5e1'}`, boxShadow: isDark ? '0 1px 2px rgba(0,0,0,0.4)' : '0 1px 2px rgba(0,0,0,0.08)' }}>原始專利權人數 (x1)</th>
                 <th style={{ position: 'sticky', top: 0, zIndex: 2, background: isDark ? '#334155' : '#b3d1f8ff', padding: '0.45rem 0.6rem', border: `1px solid ${isDark ? '#475569' : '#cbd5e1'}`, boxShadow: isDark ? '0 1px 2px rgba(0,0,0,0.4)' : '0 1px 2px rgba(0,0,0,0.08)' }}>原始專利案數 (y1)</th>
                 <th style={{ position: 'sticky', top: 0, zIndex: 2, background: isDark ? '#334155' : '#b3d1f8ff', padding: '0.45rem 0.6rem', border: `1px solid ${isDark ? '#475569' : '#cbd5e1'}`, boxShadow: isDark ? '0 1px 2px rgba(0,0,0,0.4)' : '0 1px 2px rgba(0,0,0,0.08)' }}>X 座標 (移動平均整數)</th>
                 <th style={{ position: 'sticky', top: 0, zIndex: 2, background: isDark ? '#334155' : '#b3d1f8ff', padding: '0.45rem 0.6rem', border: `1px solid ${isDark ? '#475569' : '#cbd5e1'}`, boxShadow: isDark ? '0 1px 2px rgba(0,0,0,0.4)' : '0 1px 2px rgba(0,0,0,0.08)' }}>Y 座標 (移動平均整數)</th>

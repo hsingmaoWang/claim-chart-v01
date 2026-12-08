@@ -376,3 +376,8 @@ body.downloading-excel *,
 body.downloading-excel *:hover {
   cursor: wait !important;
 }
+
+/* Patent Technology Lifecycle Chart - Annotation leader lines dashed style */
+.js-plotly-plot .annotation-arrow-g path {
+  stroke-dasharray: 4px 3px !important;
+}

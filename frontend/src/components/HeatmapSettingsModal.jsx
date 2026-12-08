@@ -15,9 +15,42 @@ const HeatmapSettingsModal = ({
 
   const isDark = theme === 'dark';
 
+  // Helper to check if a column is specifically excluded from Heatmap and Bubble Plot options
+  const isExcludedHeatmapColumn = (key) => {
+    if (!key) return false;
+    const k = String(key).trim().toLowerCase();
+    const normalized = k.replace(/[\s\-_/]/g, '');
+
+    // 規範：熱圖與氣泡圖的所有可選項目選單不要包含 "Assignee/Applicant" 與 "Assignee - Original - Country/Region"
+    // （此兩欄位專用於專利申請國與專利所屬國分析）
+    if (
+      normalized === 'assigneeapplicant' ||
+      normalized === 'applicantassignee' ||
+      normalized === 'assigneeoriginalcountryregion' ||
+      normalized === 'assigneeoriginalcountry'
+    ) {
+      return true;
+    }
+    if (
+      k === 'assignee/applicant' ||
+      k === 'assignee / applicant' ||
+      k === 'applicant / assignee' ||
+      k === 'applicant/assignee' ||
+      k === 'assignee - original - country/region' ||
+      k === 'assignee - original - country / region' ||
+      k === 'assignee-original-country/region' ||
+      k.includes('assignee/applicant') ||
+      k.includes('assignee - original - country/region')
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   // Helper to strictly ensure core required columns are excluded from dropdowns
   const isCoreRequiredColumn = (key) => {
     if (!key) return true;
+    if (isExcludedHeatmapColumn(key)) return true;
     const k = String(key).trim().toLowerCase();
 
     // Exact system/metadata keys or short ambiguous names that should match strictly
@@ -41,7 +74,7 @@ const HeatmapSettingsModal = ({
   };
 
   const sanitizedAvailableFields = useMemo(() => {
-    return allAvailableFields.filter(f => !isCoreRequiredColumn(f.id));
+    return allAvailableFields.filter(f => !isCoreRequiredColumn(f.id) && !isExcludedHeatmapColumn(f.id));
   }, [allAvailableFields]);
 
   // Local state for modal settings

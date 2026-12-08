@@ -259,7 +259,7 @@ const SunburstView = ({
       customdata.push({ name: node.name, count: node.realCount });
 
       // Requirement 2: Place count on the second line (multi-line label with <br>)
-      const formattedLabel = node.id === 'root' ? `${node.name}<br><br>${node.realCount} 件` : `${node.name}<br>${node.realCount}`;
+      const formattedLabel = node.id === 'root' ? `<b>${node.name}<b><br><br>${node.realCount} 件` : `${node.name}<br>${node.realCount}`;
       labels.push(formattedLabel);
 
       patentsListPerNode.push(Array.from(node.patentsMap.values()));
@@ -513,8 +513,8 @@ const SunburstView = ({
           lineHeight: 1.5
         }}>
           💡 <strong>操作提示：</strong><br />
-          • <strong>單擊類別</strong>：展開/聚焦該分支 (Zoom In)<br />
-          • <strong>單擊圓心</strong>：返回上一層 (Zoom Out)<br />
+          • <strong>單擊類別</strong>：展開/聚焦該分支 <br />(Zoom In)<br />
+          • <strong>單擊圓心</strong>：返回上一層 <br />(Zoom Out)<br />
           • <strong>雙擊類別</strong>：開啟專利詳情面板
         </div>
       </div>
@@ -650,10 +650,10 @@ const SunburstView = ({
               plot_bgcolor: 'rgba(0,0,0,0)',
               sunburstcolorway: sunburstData.colors,
               title: {
-                text: `${treeData?.summary_title || '專利分類旭日圖'}`,
+                text: `<b>${treeData?.summary_title || '專利分類旭日圖'}<b>`,
                 font: {
                   family: 'Outfit, Inter, system-ui, sans-serif',
-                  size: 20,
+                  size: 23,
                   color: theme === 'dark' ? '#f1f5f9' : '#0f172a'
                 }
               }

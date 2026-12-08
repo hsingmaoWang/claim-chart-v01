@@ -1965,7 +1965,11 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
               <button
                 id="mindmap-start-new-btn"
                 onClick={handleStartNew}
-                title="開始新分析 / 重新上傳"
+                title={
+                  ((fileInfo && fileInfo.filename) || (treeData && treeData.filename) || (preprocessResult && preprocessResult.filename) || (columnModalData && columnModalData.filename) || (pendingFile && pendingFile.name))
+                    ? `開始新分析 / 重新上傳\n目前檔案：${(fileInfo && fileInfo.filename) || (treeData && treeData.filename) || (preprocessResult && preprocessResult.filename) || (columnModalData && columnModalData.filename) || (pendingFile && pendingFile.name)}`
+                    : '開始新分析 / 重新上傳'
+                }
                 style={{
                   padding: '0.7rem 1.3rem',
                   borderRadius: '0.5rem',

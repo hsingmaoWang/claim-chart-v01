@@ -58,6 +58,41 @@ export const US_STATES = new Set([
   'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY', 'DC'
 ]);
 
+// ISO-3 國家代碼轉換為 ISO-2 代碼對照表 (如 USA -> US, CHN -> CN, TWN -> TW)
+const ISO3_TO_ISO2 = {};
+Object.values(COUNTRY_METADATA).forEach(meta => {
+  if (meta.iso3) ISO3_TO_ISO2[meta.iso3.toUpperCase()] = meta.code;
+});
+
+// 常見國家名稱轉換為 ISO-2 代碼對照表
+const NAME_TO_ISO2 = {
+  'UNITED STATES': 'US',
+  'UNITED STATES OF AMERICA': 'US',
+  'USA': 'US',
+  'TAIWAN': 'TW',
+  'TAIWAN, PROVINCE OF CHINA': 'TW',
+  'CHINA': 'CN',
+  'PEOPLE\'S REPUBLIC OF CHINA': 'CN',
+  'JAPAN': 'JP',
+  'KOREA': 'KR',
+  'REPUBLIC OF KOREA': 'KR',
+  'SOUTH KOREA': 'KR',
+  'GERMANY': 'DE',
+  'UNITED KINGDOM': 'GB',
+  'GREAT BRITAIN': 'GB',
+  'FRANCE': 'FR',
+  'CANADA': 'CA',
+  'AUSTRALIA': 'AU',
+  'SINGAPORE': 'SG',
+  'INDIA': 'IN',
+  'NETHERLANDS': 'NL',
+  'SWITZERLAND': 'CH',
+  'SWEDEN': 'SE',
+  'ITALY': 'IT',
+  'SPAIN': 'ES',
+  'ISRAEL': 'IL'
+};
+
 // 快速查詢或備援解析
 export const getCountryMeta = (rawCode) => {
   if (!rawCode) return null;
@@ -84,16 +119,28 @@ export const getCountryMeta = (rawCode) => {
  * 範例 1: "Shandong Inspur Science Research Institute Co. Ltd.,Jinan,Shandong,250100,CN | 山东浪潮科学研究院有限公司,济南市,山东省,250100,CN" -> "CN"
  * 範例 2: "ADVANCED MICRO DEVICES INC.,Sunnyvale CA 94088-3453,US,00328125" -> "US"
  * 範例 3: "International Business Machines Corporation,Armonk,NY" (NY為美國紐約州) -> "US"
+ * 範例 4: "US", "USA", "United States", "TW", "TWN", "Taiwan" -> 對應 2 碼代碼
  */
 export const parseAssigneeCountry = (assigneeRaw) => {
   if (!assigneeRaw) return null;
   const str = String(assigneeRaw).trim();
   if (!str || ['nan', 'none', '-', 'null'].includes(str.toLowerCase())) return null;
 
+  const upperStr = str.toUpperCase();
+  // 優先整體快速比對 (針對單獨填入國名或代碼之情況)
+  if (COUNTRY_METADATA[upperStr]) return upperStr;
+  if (ISO3_TO_ISO2[upperStr]) return ISO3_TO_ISO2[upperStr];
+  if (NAME_TO_ISO2[upperStr]) return NAME_TO_ISO2[upperStr];
+
   // 1. 若有多位申請人，以 '|' 或 ';' 分割，依專利實務以第一順位申請人為主要所屬判定
   const entities = str.split(/[|;]/).map(s => s.trim()).filter(Boolean);
 
   for (const entity of entities) {
+    const entityUpper = entity.toUpperCase();
+    if (COUNTRY_METADATA[entityUpper]) return entityUpper;
+    if (ISO3_TO_ISO2[entityUpper]) return ISO3_TO_ISO2[entityUpper];
+    if (NAME_TO_ISO2[entityUpper]) return NAME_TO_ISO2[entityUpper];
+
     // 依逗點分割實體各欄位 [公司名, 城市/州, 郵遞區號, 國別碼, ID]
     const parts = entity.split(',').map(s => s.trim()).filter(Boolean);
 
@@ -104,6 +151,16 @@ export const parseAssigneeCountry = (assigneeRaw) => {
       // (a) 精確匹配已知國家代碼 (如 CN, US, TW, JP, KR, DE, GB 等)
       if (COUNTRY_METADATA[part]) {
         return part;
+      }
+
+      // (a-2) 精確匹配 ISO-3 國家代碼 (如 USA, CHN, TWN, JPN, KOR 等)
+      if (ISO3_TO_ISO2[part]) {
+        return ISO3_TO_ISO2[part];
+      }
+
+      // (a-3) 精確匹配國家常用英文全名
+      if (NAME_TO_ISO2[part]) {
+        return NAME_TO_ISO2[part];
       }
 
       // (b) 精確匹配美國 50 州代碼 (如 NY, CA, TX, WA) -> 歸為 US
