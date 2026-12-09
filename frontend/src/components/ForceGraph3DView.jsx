@@ -5,7 +5,7 @@ import SpriteText from 'three-spritetext';
 import html2canvas from 'html2canvas';
 import {
   Layers, Search, X, RotateCcw, Eye, EyeOff, Sparkles,
-  FileText, ArrowRight, Compass, Maximize2
+  FileText, ArrowRight, Compass, Focus, Maximize, Minimize, Sun, Moon
 } from 'lucide-react';
 import { DndContext, closestCenter } from '@dnd-kit/core';
 import { SortableContext, arrayMove, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
@@ -51,7 +51,8 @@ const ForceGraph3DView = ({
   setShowOtherCategories,
   onCaptureReady,
   authState,
-  theme = 'light'
+  theme = 'light',
+  setTheme
 }) => {
   const isDark = theme === 'dark';
   const containerRef = useRef(null);
@@ -64,6 +65,55 @@ const ForceGraph3DView = ({
   const [showLabels, setShowLabels] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeGroupFilter, setActiveGroupFilter] = useState(null);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [isFallbackFullscreen, setIsFallbackFullscreen] = useState(false);
+
+  const isFullscreen = isNativeFullscreen || isFallbackFullscreen;
+
+  // 監聽原生全螢幕狀態變化 (支援 ESC 鍵退出同步)
+  useEffect(() => {
+    const handleFsChange = () => {
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      setIsNativeFullscreen(Boolean(fsEl && fsEl === containerRef.current));
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
+    };
+  }, []);
+
+  // 切換全螢幕模式 (優先使用原生 Fullscreen API，失敗時降級為 CSS 滿版模式)
+  const toggleFullscreen = useCallback(async () => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    if (isFullscreen) {
+      if (isNativeFullscreen) {
+        try {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+        } catch (err) {
+          console.warn('Exit fullscreen error:', err);
+        }
+      }
+      setIsFallbackFullscreen(false);
+    } else {
+      try {
+        if (el.requestFullscreen) {
+          await el.requestFullscreen();
+        } else if (el.webkitRequestFullscreen) {
+          await el.webkitRequestFullscreen();
+        } else {
+          setIsFallbackFullscreen(true);
+        }
+      } catch (err) {
+        console.warn('Fullscreen API blocked, using fallback CSS fullscreen:', err);
+        setIsFallbackFullscreen(true);
+      }
+    }
+  }, [isFullscreen, isNativeFullscreen]);
 
   // 監測容器尺寸變化，使 3D Canvas 自動適應視窗
   useEffect(() => {
@@ -279,12 +329,15 @@ const ForceGraph3DView = ({
 
     const radius = Math.max(3.2, Math.sqrt(node.val || 4) * 1.65);
     const geometry = new THREE.SphereGeometry(isSelected ? radius * 1.28 : radius, 18, 18);
+    const nodeHex = node.color || (isDark ? '#00f5ff' : '#0284c7');
     const material = new THREE.MeshLambertMaterial({
-      color: node.color || '#38bdf8',
+      color: nodeHex,
       transparent: true,
-      opacity: isDimmed ? 0.18 : 0.94,
-      emissive: isSelected ? new THREE.Color(node.color || '#38bdf8') : new THREE.Color('#000000'),
-      emissiveIntensity: isSelected ? 0.45 : 0
+      opacity: isDimmed ? 0.16 : 0.96,
+      emissive: new THREE.Color(isDark ? nodeHex : (isSelected ? nodeHex : '#000000')),
+      emissiveIntensity: isDark
+        ? (isSelected ? 0.8 : (isDimmed ? 0.06 : 0.42))
+        : (isSelected ? 0.45 : 0)
     });
     const sphere = new THREE.Mesh(geometry, material);
     group.add(sphere);
@@ -292,7 +345,7 @@ const ForceGraph3DView = ({
     if (showLabels && (!isDimmed || isSelected)) {
       const sprite = new SpriteText(node.floatingLabel || node.pubNo);
       sprite.color = isDark
-        ? (isSelected ? '#fde047' : '#f1f5f9')
+        ? (isSelected ? '#ffe600' : '#f8fafc')
         : (isSelected ? '#0369a1' : '#0f172a');
       sprite.textHeight = isSelected ? 3.8 : 2.9;
       sprite.fontFace = 'Inter, "Microsoft JhengHei", system-ui, sans-serif';
@@ -321,11 +374,12 @@ const ForceGraph3DView = ({
       ref={containerRef}
       style={{
         display: 'flex',
-        width: '100%',
-        minHeight: '80vh',
-        height: '100%',
-        position: 'relative',
-        background: isDark ? '#060b19' : '#f8fafc',
+        width: isFallbackFullscreen ? '100vw' : '100%',
+        minHeight: isFullscreen ? '100vh' : '80vh',
+        height: isFullscreen ? '100vh' : '100%',
+        position: isFallbackFullscreen ? 'fixed' : 'relative',
+        ...(isFallbackFullscreen ? { top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999 } : {}),
+        background: isDark ? '#050816' : '#f8fafc',
         overflow: 'hidden'
       }}
     >
@@ -613,7 +667,7 @@ const ForceGraph3DView = ({
               gap: '0.35rem',
               padding: '0.4rem 0.75rem',
               borderRadius: '0.5rem',
-              border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.35)' : '#cbd5e1'}`,
+              border: `1px solid ${isDark ? 'rgba(0, 245, 255, 0.4)' : '#cbd5e1'}`,
               background: isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)',
               color: isDark ? '#e2e8f0' : '#334155',
               fontSize: '0.8rem',
@@ -623,10 +677,99 @@ const ForceGraph3DView = ({
               boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
             }}
           >
-            <Maximize2 size={14} />
+            <Focus size={14} />
             <span>全覽視角</span>
           </button>
+
+          {/* 全螢幕切換按鈕 */}
+          <button
+            onClick={toggleFullscreen}
+            title={isFullscreen ? '退出全螢幕 (ESC)' : '放大至全螢幕顯示'}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+              padding: '0.4rem 0.75rem',
+              borderRadius: '0.5rem',
+              border: `1px solid ${isFullscreen ? '#00f5ff' : (isDark ? 'rgba(0, 245, 255, 0.4)' : '#cbd5e1')}`,
+              background: isFullscreen
+                ? (isDark ? 'rgba(14, 165, 233, 0.28)' : '#e0f2fe')
+                : (isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)'),
+              color: isFullscreen
+                ? (isDark ? '#00f5ff' : '#0284c7')
+                : (isDark ? '#e2e8f0' : '#334155'),
+              fontSize: '0.8rem',
+              fontWeight: '600',
+              cursor: 'pointer',
+              backdropFilter: 'blur(8px)',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
+            }}
+          >
+            {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+            <span>{isFullscreen ? '退出全螢幕' : '全螢幕'}</span>
+          </button>
         </div>
+
+        {/* 全螢幕狀態下：右上角顯示日／夜間模式切換按鈕 */}
+        {isFullscreen && setTheme && (
+          <div
+            style={{
+              position: 'absolute',
+              top: '1rem',
+              right: selectedNode ? '416px' : '1rem',
+              zIndex: 20,
+              background: isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.9)',
+              backdropFilter: 'blur(8px)',
+              padding: '3px',
+              borderRadius: '2rem',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.2rem',
+              border: `1px solid ${isDark ? 'rgba(0, 245, 255, 0.4)' : 'rgba(0, 0, 0, 0.12)'}`,
+              boxShadow: '0 4px 15px rgba(0,0,0,0.2)',
+              transition: 'right 0.28s cubic-bezier(0.16, 1, 0.3, 1)'
+            }}
+          >
+            <button
+              title="夜間模式"
+              onClick={() => setTheme('dark')}
+              style={{
+                background: isDark ? '#0ea5e9' : 'transparent',
+                border: 'none',
+                color: isDark ? '#fcef7a' : '#64748b',
+                borderRadius: '50%',
+                width: '28px',
+                height: '28px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                transition: 'all 0.2s'
+              }}
+            >
+              <Moon size={14} />
+            </button>
+            <button
+              title="日間模式"
+              onClick={() => setTheme('light')}
+              style={{
+                background: !isDark ? '#0ea5e9' : 'transparent',
+                border: 'none',
+                color: !isDark ? '#fcef7a' : '#94a3b8',
+                borderRadius: '50%',
+                width: '28px',
+                height: '28px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                transition: 'all 0.2s'
+              }}
+            >
+              <Sun size={14} />
+            </button>
+          </div>
+        )}
 
         {/* 左下角操作提示與統計資訊 */}
         <div
@@ -655,7 +798,7 @@ const ForceGraph3DView = ({
             width={dims.width}
             height={dims.height}
             graphData={graphData}
-            backgroundColor={isDark ? '#060b19' : '#f8fafc'}
+            backgroundColor={isDark ? '#050816' : '#f8fafc'}
             rendererConfig={{ preserveDrawingBuffer: true, antialias: true }}
             nodeThreeObject={nodeThreeObject}
             nodeThreeObjectExtend={false}
@@ -667,19 +810,19 @@ const ForceGraph3DView = ({
             }
             linkColor={(link) => {
               if (highlightLinks.has(link)) {
-                return isDark ? '#fde047' : '#0284c7';
+                return isDark ? '#ffe600' : '#0284c7';
               }
               if (activeFocusNode || activeGroupFilter) {
-                return isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(100, 116, 139, 0.1)';
+                return isDark ? 'rgba(0, 245, 255, 0.08)' : 'rgba(100, 116, 139, 0.1)';
               }
-              return isDark ? 'rgba(148, 163, 184, 0.28)' : 'rgba(100, 116, 139, 0.28)';
+              return isDark ? 'rgba(0, 245, 255, 0.42)' : 'rgba(100, 116, 139, 0.28)';
             }}
-            linkWidth={(link) => (highlightLinks.has(link) ? 2.4 : 0.7)}
-            linkOpacity={0.85}
-            linkDirectionalParticles={(link) => (highlightLinks.has(link) ? 3 : 0)}
-            linkDirectionalParticleWidth={2.4}
-            linkDirectionalParticleSpeed={0.008}
-            linkDirectionalParticleColor={() => (isDark ? '#fef08a' : '#0ea5e9')}
+            linkWidth={(link) => (highlightLinks.has(link) ? 2.6 : (isDark ? 0.9 : 0.7))}
+            linkOpacity={0.9}
+            linkDirectionalParticles={(link) => (highlightLinks.has(link) ? 4 : 0)}
+            linkDirectionalParticleWidth={2.6}
+            linkDirectionalParticleSpeed={0.009}
+            linkDirectionalParticleColor={() => (isDark ? '#00f5ff' : '#0ea5e9')}
             onNodeHover={(node) => setHoverNode(node || null)}
             onNodeClick={handleNodeClick}
             onBackgroundClick={() => setSelectedNode(null)}

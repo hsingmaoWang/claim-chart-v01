@@ -6,20 +6,20 @@
 
 import { findFieldKeyCaseInsensitive, getPatentPubNumber } from './patentUtils';
 
-// 日間 / 夜間模式高對比群組色盤
+// 日間 / 夜間模式高對比群組色盤 (夜間模式採用亮麗霓虹色系)
 const DARK_GROUP_PALETTE = [
-  '#38bdf8', // Sky Blue
-  '#a78bfa', // Violet
-  '#34d399', // Emerald
-  '#fbbf24', // Amber
-  '#f472b6', // Pink
-  '#fb923c', // Orange
-  '#2dd4bf', // Teal
-  '#60a5fa', // Blue
-  '#c084fc', // Purple
-  '#f87171', // Red
-  '#a3e635', // Lime
-  '#e879f9'  // Fuchsia
+  '#00f5ff', // Electric Neon Cyan
+  '#ff2a85', // Neon Magenta Pink
+  '#39ff14', // Laser Neon Green
+  '#ffe600', // Cyber Neon Yellow
+  '#b537f2', // Electric Neon Purple
+  '#ff6b00', // Neon Blaze Orange
+  '#00ffa3', // Neon Mint
+  '#2979ff', // Electric Plasma Blue
+  '#ff4d6d', // Neon Coral Red
+  '#c8ff00', // Acid Neon Lime
+  '#00d4ff', // Bright Aqua Glow
+  '#f72585'  // Hyper Pink
 ];
 
 const LIGHT_GROUP_PALETTE = [

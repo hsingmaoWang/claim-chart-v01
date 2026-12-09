@@ -1948,6 +1948,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
                       onCaptureReady={setCaptureImage}
                       authState={authState}
                       theme={treeTheme}
+                      setTheme={setTreeTheme}
                     />
                   </Suspense>
                 </div>
