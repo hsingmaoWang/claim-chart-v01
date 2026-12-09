@@ -2,7 +2,6 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import ForceGraph3D from 'react-force-graph-3d';
 import * as THREE from 'three';
 import SpriteText from 'three-spritetext';
-import html2canvas from 'html2canvas';
 import {
   Layers, Search, X, RotateCcw, Eye, EyeOff, Sparkles,
   FileText, ArrowRight, Compass, Focus, Maximize, Minimize, Sun, Moon
@@ -279,18 +278,33 @@ const ForceGraph3DView = ({
     }
   };
 
-  // PNG 截圖下載功能 (WebGL preserveDrawingBuffer + 右側面板整合擷取)
+  // PNG 截圖下載功能：直接從 WebGL Canvas 擷取合成，避免 html2canvas 複製頁面導致網頁底圖閃失與 WebGL 空白
   const captureImage = useCallback(async () => {
-    const container = containerRef.current;
-    if (!container) return;
+    const wrapper = canvasWrapperRef.current;
+    if (!wrapper) return;
     try {
-      const canvas = await html2canvas(container, {
-        scale: 2,
-        backgroundColor: isDark ? '#060b19' : '#f8fafc',
-        useCORS: true,
-        logging: false
-      });
-      const dataUrl = canvas.toDataURL('image/png');
+      const webglCanvas = wrapper.querySelector('canvas');
+      if (!webglCanvas) return;
+
+      // 強制 Three.js 立即繪製最新一幀，確保緩衝區內容完整
+      if (fgRef.current && typeof fgRef.current.renderer === 'function') {
+        const renderer = fgRef.current.renderer();
+        const scene = typeof fgRef.current.scene === 'function' ? fgRef.current.scene() : null;
+        const camera = typeof fgRef.current.camera === 'function' ? fgRef.current.camera() : null;
+        if (renderer && scene && camera) {
+          renderer.render(scene, camera);
+        }
+      }
+
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = webglCanvas.width || dims.width * 2;
+      exportCanvas.height = webglCanvas.height || dims.height * 2;
+      const ctx = exportCanvas.getContext('2d');
+      ctx.fillStyle = isDark ? '#050816' : '#f8fafc';
+      ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+      ctx.drawImage(webglCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
+
+      const dataUrl = exportCanvas.toDataURL('image/png');
       const now = new Date();
       const timestamp = now.toISOString().replace(/[-:.]/g, '').replace('T', '_').slice(0, 15);
       const a = document.createElement('a');
@@ -313,7 +327,7 @@ const ForceGraph3DView = ({
     } catch (err) {
       console.error('Failed to capture 3D graph image', err);
     }
-  }, [isDark, authState]);
+  }, [isDark, authState, dims]);
 
   useEffect(() => {
     if (onCaptureReady) {
