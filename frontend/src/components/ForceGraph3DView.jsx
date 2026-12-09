@@ -1,0 +1,966 @@
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import ForceGraph3D from 'react-force-graph-3d';
+import * as THREE from 'three';
+import SpriteText from 'three-spritetext';
+import html2canvas from 'html2canvas';
+import {
+  Layers, Search, X, RotateCcw, Eye, EyeOff, Sparkles,
+  FileText, ArrowRight, Compass, Maximize2
+} from 'lucide-react';
+import { DndContext, closestCenter } from '@dnd-kit/core';
+import { SortableContext, arrayMove, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { buildForceGraphData } from '../utils/graphUtils';
+
+const SortableHierarchyItem = ({ id, name, theme }) => {
+  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id });
+  const isDark = theme === 'dark';
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    padding: '0.5rem 0.8rem',
+    margin: '0.28rem 0',
+    background: isDark ? 'rgba(14, 165, 233, 0.22)' : '#2c98ceff',
+    color: '#f8fafc',
+    borderRadius: '0.5rem',
+    cursor: 'grab',
+    userSelect: 'none',
+    boxShadow: '0 3px 8px rgba(0, 0, 0, 0.2)',
+    border: '1px solid rgba(56, 189, 248, 0.4)',
+    fontWeight: '600',
+    fontSize: '0.84rem',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    textAlign: 'center',
+    position: 'relative'
+  };
+  return (
+    <div ref={setNodeRef} style={style} {...attributes} {...listeners}>
+      <span>{name}</span>
+      <span style={{ position: 'absolute', right: '0.75rem', fontSize: '0.72rem', opacity: 0.6 }}>::</span>
+    </div>
+  );
+};
+
+const ForceGraph3DView = ({
+  treeData,
+  levelHierarchy,
+  setLevelHierarchy,
+  showOtherCategories = true,
+  setShowOtherCategories,
+  onCaptureReady,
+  authState,
+  theme = 'light'
+}) => {
+  const isDark = theme === 'dark';
+  const containerRef = useRef(null);
+  const canvasWrapperRef = useRef(null);
+  const fgRef = useRef(null);
+
+  const [dims, setDims] = useState({ width: 900, height: 680 });
+  const [hoverNode, setHoverNode] = useState(null);
+  const [selectedNode, setSelectedNode] = useState(null);
+  const [showLabels, setShowLabels] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeGroupFilter, setActiveGroupFilter] = useState(null);
+
+  // 監測容器尺寸變化，使 3D Canvas 自動適應視窗
+  useEffect(() => {
+    const el = canvasWrapperRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setDims({ width: Math.floor(rect.width), height: Math.floor(rect.height) });
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // 萃取專利清單
+  const rawPatents = useMemo(() => {
+    if (!treeData) return [];
+    if (Array.isArray(treeData.patents)) return treeData.patents;
+    for (const key in treeData) {
+      if (Array.isArray(treeData[key])) return treeData[key];
+    }
+    return [];
+  }, [treeData]);
+
+  // 建構 3D 圖譜資料 (Nodes, Groups, Links)
+  const graphData = useMemo(() => {
+    return buildForceGraphData(rawPatents, levelHierarchy, {
+      theme,
+      showOtherCategories,
+      minScorePct: 18,
+      maxLinksPerNode: 6
+    });
+  }, [rawPatents, levelHierarchy, theme, showOtherCategories]);
+
+  // 依關鍵字與群組篩選計算搜尋結果
+  const matchedSearchNodes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return graphData.nodes
+      .filter(n =>
+        n.title.toLowerCase().includes(q) ||
+        n.pubNo.toLowerCase().includes(q) ||
+        n.group.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+  }, [graphData.nodes, searchQuery]);
+
+  // 計算當前高亮節點與連線集合 (懸停優先，若無懸停則看已點擊節點或群組篩選)
+  const activeFocusNode = hoverNode || selectedNode;
+
+  const { highlightNodes, highlightLinks } = useMemo(() => {
+    const hNodes = new Set();
+    const hLinks = new Set();
+
+    if (activeFocusNode) {
+      hNodes.add(activeFocusNode.id);
+      graphData.links.forEach((link) => {
+        const sId = typeof link.source === 'object' ? link.source.id : link.source;
+        const tId = typeof link.target === 'object' ? link.target.id : link.target;
+        if (sId === activeFocusNode.id) {
+          hNodes.add(tId);
+          hLinks.add(link);
+        } else if (tId === activeFocusNode.id) {
+          hNodes.add(sId);
+          hLinks.add(link);
+        }
+      });
+    } else if (activeGroupFilter) {
+      graphData.nodes.forEach((n) => {
+        if (n.group === activeGroupFilter) hNodes.add(n.id);
+      });
+      graphData.links.forEach((link) => {
+        const sId = typeof link.source === 'object' ? link.source.id : link.source;
+        const tId = typeof link.target === 'object' ? link.target.id : link.target;
+        if (hNodes.has(sId) && hNodes.has(tId)) {
+          hLinks.add(link);
+        }
+      });
+    }
+
+    return { highlightNodes: hNodes, highlightLinks: hLinks };
+  }, [activeFocusNode, activeGroupFilter, graphData]);
+
+  // 計算右側滑出面板所需之「相關專利／主題關聯度分數列表」
+  const relatedNodesList = useMemo(() => {
+    if (!selectedNode) return [];
+    const nodeById = new Map(graphData.nodes.map(n => [n.id, n]));
+    const related = [];
+
+    graphData.links.forEach((link) => {
+      const sId = typeof link.source === 'object' ? link.source.id : link.source;
+      const tId = typeof link.target === 'object' ? link.target.id : link.target;
+      let otherId = null;
+      if (sId === selectedNode.id) otherId = tId;
+      else if (tId === selectedNode.id) otherId = sId;
+
+      if (otherId) {
+        const otherNode = nodeById.get(otherId);
+        if (otherNode) {
+          related.push({
+            node: otherNode,
+            scorePct: link.scorePct,
+            sharedTopics: link.sharedTopics || []
+          });
+        }
+      }
+    });
+
+    related.sort((a, b) => b.scorePct - a.scorePct);
+    return related;
+  }, [selectedNode, graphData]);
+
+  // 平滑移動鏡頭聚焦至指定節點
+  const focusCameraOnNode = useCallback((node) => {
+    if (!node || !fgRef.current) return;
+    const distance = 115;
+    const x = node.x || 0;
+    const y = node.y || 0;
+    const z = node.z || 0;
+    const hypot = Math.hypot(x, y, z) || 1;
+    const distRatio = 1 + distance / hypot;
+
+    fgRef.current.cameraPosition(
+      { x: x * distRatio, y: y * distRatio, z: z * distRatio },
+      { x, y, z },
+      900
+    );
+  }, []);
+
+  const handleNodeClick = useCallback((node) => {
+    if (!node) return;
+    setSelectedNode(node);
+    focusCameraOnNode(node);
+  }, [focusCameraOnNode]);
+
+  const handleResetCamera = useCallback(() => {
+    if (!fgRef.current) return;
+    fgRef.current.zoomToFit(700, 40);
+  }, []);
+
+  // 當 graphData 首次載入或切換階層後自動適配視野
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (fgRef.current && graphData.nodes.length > 0) {
+        fgRef.current.zoomToFit(600, 45);
+      }
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [graphData.nodes.length, levelHierarchy]);
+
+  // 左側階層拖曳結束處理
+  const handleDragEnd = (event) => {
+    const { active, over } = event;
+    if (active && over && active.id !== over.id && setLevelHierarchy) {
+      setLevelHierarchy((items) => {
+        const oldIdx = items.findIndex((i) => i.id === active.id);
+        const newIdx = items.findIndex((i) => i.id === over.id);
+        return arrayMove(items, oldIdx, newIdx);
+      });
+    }
+  };
+
+  // PNG 截圖下載功能 (WebGL preserveDrawingBuffer + 右側面板整合擷取)
+  const captureImage = useCallback(async () => {
+    const container = containerRef.current;
+    if (!container) return;
+    try {
+      const canvas = await html2canvas(container, {
+        scale: 2,
+        backgroundColor: isDark ? '#060b19' : '#f8fafc',
+        useCORS: true,
+        logging: false
+      });
+      const dataUrl = canvas.toDataURL('image/png');
+      const now = new Date();
+      const timestamp = now.toISOString().replace(/[-:.]/g, '').replace('T', '_').slice(0, 15);
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `patent_3d_knowledge_graph_${timestamp}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      if (authState?.session_id) {
+        const base64Data = dataUrl.split(',')[1] || '';
+        const padding = (base64Data.endsWith('==') ? 2 : base64Data.endsWith('=') ? 1 : 0);
+        const fileSizeBytes = Math.floor((base64Data.length * 3) / 4) - padding;
+        fetch('/api/usage/log-png', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: authState.session_id, file_size_bytes: fileSizeBytes })
+        }).catch((err) => console.error('Failed to log PNG download', err));
+      }
+    } catch (err) {
+      console.error('Failed to capture 3D graph image', err);
+    }
+  }, [isDark, authState]);
+
+  useEffect(() => {
+    if (onCaptureReady) {
+      onCaptureReady(() => captureImage);
+    }
+  }, [onCaptureReady, captureImage]);
+
+  // 節點 3D 物件渲染：球體 + 懸浮專利標題 (SpriteText)
+  const nodeThreeObject = useCallback((node) => {
+    const group = new THREE.Group();
+    const isDimmed = (activeFocusNode || activeGroupFilter) && !highlightNodes.has(node.id);
+    const isSelected = selectedNode && selectedNode.id === node.id;
+
+    const radius = Math.max(3.2, Math.sqrt(node.val || 4) * 1.65);
+    const geometry = new THREE.SphereGeometry(isSelected ? radius * 1.28 : radius, 18, 18);
+    const material = new THREE.MeshLambertMaterial({
+      color: node.color || '#38bdf8',
+      transparent: true,
+      opacity: isDimmed ? 0.18 : 0.94,
+      emissive: isSelected ? new THREE.Color(node.color || '#38bdf8') : new THREE.Color('#000000'),
+      emissiveIntensity: isSelected ? 0.45 : 0
+    });
+    const sphere = new THREE.Mesh(geometry, material);
+    group.add(sphere);
+
+    if (showLabels && (!isDimmed || isSelected)) {
+      const sprite = new SpriteText(node.floatingLabel || node.pubNo);
+      sprite.color = isDark
+        ? (isSelected ? '#fde047' : '#f1f5f9')
+        : (isSelected ? '#0369a1' : '#0f172a');
+      sprite.textHeight = isSelected ? 3.8 : 2.9;
+      sprite.fontFace = 'Inter, "Microsoft JhengHei", system-ui, sans-serif';
+      sprite.fontWeight = isSelected ? '700' : '500';
+      sprite.backgroundColor = isDark
+        ? 'rgba(15, 23, 42, 0.72)'
+        : 'rgba(255, 255, 255, 0.84)';
+      sprite.padding = 1.4;
+      sprite.borderRadius = 2;
+      sprite.position.set(0, radius + 4.2, 0);
+      group.add(sprite);
+    }
+
+    return group;
+  }, [activeFocusNode, activeGroupFilter, highlightNodes, selectedNode, showLabels, isDark]);
+
+  // 關聯度進度條顏色輔助
+  const getScoreBarColor = (pct) => {
+    if (pct >= 70) return 'linear-gradient(90deg, #10b981, #34d399)';
+    if (pct >= 45) return 'linear-gradient(90deg, #0ea5e9, #38bdf8)';
+    return 'linear-gradient(90deg, #f59e0b, #fbbf24)';
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      style={{
+        display: 'flex',
+        width: '100%',
+        minHeight: '80vh',
+        height: '100%',
+        position: 'relative',
+        background: isDark ? '#060b19' : '#f8fafc',
+        overflow: 'hidden'
+      }}
+    >
+      {/* 左側邊欄：心智圖階層順序控制 + 群組色塊圖例 */}
+      <div
+        style={{
+          width: '260px',
+          flexShrink: 0,
+          padding: '1.15rem 1.15rem 4.5rem 1.15rem',
+          borderRight: `1px solid ${isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)'}`,
+          background: isDark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(241, 245, 249, 0.95)',
+          zIndex: 10,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '0.9rem',
+          overflowY: 'auto'
+        }}
+      >
+        {/* 階層順序拖曳區 */}
+        <div>
+          <h3
+            style={{
+              fontSize: '0.92rem',
+              fontWeight: '700',
+              color: isDark ? '#f1f5f9' : '#0f172a',
+              margin: '0 0 0.3rem 0',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem'
+            }}
+          >
+            <Layers size={16} color={isDark ? '#38bdf8' : '#0284c7'} /> 3D圖譜階層順序
+          </h3>
+          <p style={{ fontSize: '0.73rem', color: isDark ? '#94a3b8' : '#64748b', margin: '0 0 0.6rem 0', lineHeight: '1.4' }}>
+            第 1 層將作為群組著色依據；拖曳可調整語意權重順序。
+          </p>
+
+          <DndContext collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+            <SortableContext items={(levelHierarchy || []).map(l => l.id)} strategy={verticalListSortingStrategy}>
+              {(levelHierarchy || []).map((lvl) => (
+                <SortableHierarchyItem key={lvl.id} id={lvl.id} name={lvl.name} theme={theme} />
+              ))}
+            </SortableContext>
+          </DndContext>
+        </div>
+
+        {/* 顯示其他分類切換 */}
+        {setShowOtherCategories && (
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: '0.8rem',
+              color: isDark ? '#cbd5e1' : '#334155',
+              cursor: 'pointer',
+              padding: '0.45rem 0.6rem',
+              borderRadius: '0.45rem',
+              background: isDark ? 'rgba(30, 41, 59, 0.7)' : 'rgba(255, 255, 255, 0.8)',
+              border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : '#e2e8f0'}`
+            }}
+          >
+            <span>包含「其他」分類</span>
+            <input
+              type="checkbox"
+              checked={showOtherCategories}
+              onChange={(e) => setShowOtherCategories(e.target.checked)}
+              style={{ accentColor: '#0ea5e9', cursor: 'pointer' }}
+            />
+          </label>
+        )}
+
+        {/* 群組色盤圖例 (可點擊過濾特定群組) */}
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem' }}>
+            <span style={{ fontSize: '0.82rem', fontWeight: '700', color: isDark ? '#e2e8f0' : '#1e293b' }}>
+              分類群組圖例 ({graphData.groups.length})
+            </span>
+            {activeGroupFilter && (
+              <button
+                onClick={() => setActiveGroupFilter(null)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#0ea5e9',
+                  fontSize: '0.72rem',
+                  cursor: 'pointer',
+                  padding: 0
+                }}
+              >
+                顯示全部
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', overflowY: 'auto', paddingRight: '2px' }}>
+            {graphData.groups.map((grp) => {
+              const isActive = activeGroupFilter === grp.name;
+              return (
+                <button
+                  key={grp.name}
+                  onClick={() => setActiveGroupFilter(isActive ? null : grp.name)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.45rem',
+                    padding: '0.38rem 0.55rem',
+                    borderRadius: '0.4rem',
+                    border: `1px solid ${isActive ? grp.color : 'transparent'}`,
+                    background: isActive
+                      ? (isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.12)')
+                      : (isDark ? 'rgba(30, 41, 59, 0.45)' : 'rgba(255, 255, 255, 0.65)'),
+                    color: isDark ? '#e2e8f0' : '#1e293b',
+                    fontSize: '0.78rem',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    transition: 'all 0.15s'
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
+                    <span style={{
+                      width: '10px',
+                      height: '10px',
+                      borderRadius: '50%',
+                      background: grp.color,
+                      flexShrink: 0,
+                      boxShadow: `0 0 6px ${grp.color}88`
+                    }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={grp.name}>
+                      {grp.name}
+                    </span>
+                  </span>
+                  <span style={{ fontSize: '0.72rem', opacity: 0.7, flexShrink: 0 }}>{grp.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* 中央 3D 畫布區域 */}
+      <div
+        ref={canvasWrapperRef}
+        style={{
+          flex: 1,
+          position: 'relative',
+          minWidth: 0,
+          height: '100%',
+          minHeight: '80vh'
+        }}
+      >
+        {/* 左上角搜尋與控制列 */}
+        <div
+          style={{
+            position: 'absolute',
+            top: '1rem',
+            left: '1rem',
+            zIndex: 15,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            flexWrap: 'wrap'
+          }}
+        >
+          {/* 搜尋定位框 */}
+          <div style={{ position: 'relative' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                background: isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)',
+                backdropFilter: 'blur(8px)',
+                border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.35)' : '#cbd5e1'}`,
+                borderRadius: '0.5rem',
+                padding: '0.35rem 0.65rem',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.12)'
+              }}
+            >
+              <Search size={14} color={isDark ? '#38bdf8' : '#64748b'} />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜尋專利標題或公開號..."
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  outline: 'none',
+                  color: isDark ? '#f8fafc' : '#0f172a',
+                  fontSize: '0.82rem',
+                  width: '180px'
+                }}
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, color: '#94a3b8', display: 'flex' }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            {matchedSearchNodes.length > 0 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '100%',
+                  left: 0,
+                  marginTop: '0.35rem',
+                  width: '300px',
+                  maxHeight: '240px',
+                  overflowY: 'auto',
+                  background: isDark ? '#1e293b' : '#ffffff',
+                  border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.35)' : '#cbd5e1'}`,
+                  borderRadius: '0.5rem',
+                  boxShadow: '0 10px 25px rgba(0,0,0,0.25)',
+                  zIndex: 30
+                }}
+              >
+                {matchedSearchNodes.map((n) => (
+                  <button
+                    key={n.id}
+                    onClick={() => {
+                      handleNodeClick(n);
+                      setSearchQuery('');
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '0.5rem 0.75rem',
+                      background: 'transparent',
+                      border: 'none',
+                      borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.06)' : '#f1f5f9'}`,
+                      color: isDark ? '#f1f5f9' : '#0f172a',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.15rem'
+                    }}
+                  >
+                    <span style={{ fontSize: '0.78rem', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {n.title}
+                    </span>
+                    <span style={{ fontSize: '0.7rem', color: n.color }}>
+                      {n.pubNo} · {n.group}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 顯示/隱藏節點懸浮標題 */}
+          <button
+            onClick={() => setShowLabels(v => !v)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+              padding: '0.4rem 0.75rem',
+              borderRadius: '0.5rem',
+              border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.35)' : '#cbd5e1'}`,
+              background: isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)',
+              color: isDark ? '#e2e8f0' : '#334155',
+              fontSize: '0.8rem',
+              fontWeight: '600',
+              cursor: 'pointer',
+              backdropFilter: 'blur(8px)',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
+            }}
+          >
+            {showLabels ? <Eye size={14} color="#0ea5e9" /> : <EyeOff size={14} />}
+            <span>{showLabels ? '隱藏標題' : '顯示標題'}</span>
+          </button>
+
+          {/* 重置視角 / 全覽 */}
+          <button
+            onClick={handleResetCamera}
+            title="重置 3D 鏡頭至全覽視角"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+              padding: '0.4rem 0.75rem',
+              borderRadius: '0.5rem',
+              border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.35)' : '#cbd5e1'}`,
+              background: isDark ? 'rgba(15, 23, 42, 0.85)' : 'rgba(255, 255, 255, 0.92)',
+              color: isDark ? '#e2e8f0' : '#334155',
+              fontSize: '0.8rem',
+              fontWeight: '600',
+              cursor: 'pointer',
+              backdropFilter: 'blur(8px)',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
+            }}
+          >
+            <Maximize2 size={14} />
+            <span>全覽視角</span>
+          </button>
+        </div>
+
+        {/* 左下角操作提示與統計資訊 */}
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '1rem',
+            left: '1rem',
+            zIndex: 15,
+            padding: '0.45rem 0.85rem',
+            borderRadius: '0.5rem',
+            background: isDark ? 'rgba(15, 23, 42, 0.78)' : 'rgba(255, 255, 255, 0.88)',
+            border: `1px solid ${isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0'}`,
+            color: isDark ? '#94a3b8' : '#475569',
+            fontSize: '0.75rem',
+            backdropFilter: 'blur(6px)',
+            pointerEvents: 'none'
+          }}
+        >
+          <span>節點：{graphData.nodes.length} 件專利 ｜ 語意連線：{graphData.links.length} 條 ｜ 左鍵旋轉・滾輪縮放・點擊節點聚焦與展開分析</span>
+        </div>
+
+        {/* 3D Force Graph 畫布 */}
+        {graphData.nodes.length > 0 ? (
+          <ForceGraph3D
+            ref={fgRef}
+            width={dims.width}
+            height={dims.height}
+            graphData={graphData}
+            backgroundColor={isDark ? '#060b19' : '#f8fafc'}
+            rendererConfig={{ preserveDrawingBuffer: true, antialias: true }}
+            nodeThreeObject={nodeThreeObject}
+            nodeThreeObjectExtend={false}
+            nodeLabel={(node) =>
+              `<div style="padding:6px 10px;border-radius:6px;background:rgba(15,23,42,0.92);color:#f8fafc;font-size:12px;max-width:260px;line-height:1.45;border:1px solid ${node.color};">` +
+              `<div style="font-weight:700;color:${node.color};margin-bottom:2px;">${node.pubNo} (${node.group})</div>` +
+              `<div>${node.title}</div>` +
+              `</div>`
+            }
+            linkColor={(link) => {
+              if (highlightLinks.has(link)) {
+                return isDark ? '#fde047' : '#0284c7';
+              }
+              if (activeFocusNode || activeGroupFilter) {
+                return isDark ? 'rgba(148, 163, 184, 0.08)' : 'rgba(100, 116, 139, 0.1)';
+              }
+              return isDark ? 'rgba(148, 163, 184, 0.28)' : 'rgba(100, 116, 139, 0.28)';
+            }}
+            linkWidth={(link) => (highlightLinks.has(link) ? 2.4 : 0.7)}
+            linkOpacity={0.85}
+            linkDirectionalParticles={(link) => (highlightLinks.has(link) ? 3 : 0)}
+            linkDirectionalParticleWidth={2.4}
+            linkDirectionalParticleSpeed={0.008}
+            linkDirectionalParticleColor={() => (isDark ? '#fef08a' : '#0ea5e9')}
+            onNodeHover={(node) => setHoverNode(node || null)}
+            onNodeClick={handleNodeClick}
+            onBackgroundClick={() => setSelectedNode(null)}
+            cooldownTicks={90}
+          />
+        ) : (
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', color: isDark ? '#94a3b8' : '#64748b' }}>
+            尚無足夠專利資料可建立 3D 知識圖譜
+          </div>
+        )}
+      </div>
+
+      {/* 右側滑出面板：專利內容摘要 & 關聯度分數進度條 */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 0,
+          right: 0,
+          height: '100%',
+          width: '400px',
+          maxWidth: '90vw',
+          background: isDark ? 'rgba(15, 23, 42, 0.96)' : 'rgba(255, 255, 255, 0.98)',
+          backdropFilter: 'blur(12px)',
+          borderLeft: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.25)' : '#e2e8f0'}`,
+          boxShadow: '-8px 0 30px rgba(0, 0, 0, 0.25)',
+          zIndex: 25,
+          transform: selectedNode ? 'translateX(0)' : 'translateX(105%)',
+          transition: 'transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden'
+        }}
+      >
+        {selectedNode && (
+          <>
+            {/* 面板頂部標題列 */}
+            <div
+              style={{
+                padding: '1rem 1.25rem',
+                borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0'}`,
+                display: 'flex',
+                alignItems: 'flex-start',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                background: isDark ? 'rgba(30, 41, 59, 0.65)' : '#f8fafc'
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.35rem', flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.3rem',
+                      padding: '0.15rem 0.55rem',
+                      borderRadius: '999px',
+                      fontSize: '0.72rem',
+                      fontWeight: '700',
+                      background: `${selectedNode.color}22`,
+                      color: selectedNode.color,
+                      border: `1px solid ${selectedNode.color}55`
+                    }}
+                  >
+                    <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: selectedNode.color }} />
+                    {selectedNode.group}
+                  </span>
+                  <span style={{ fontSize: '0.78rem', fontWeight: '700', color: isDark ? '#38bdf8' : '#0284c7' }}>
+                    {selectedNode.pubNo}
+                  </span>
+                </div>
+                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '700', color: isDark ? '#f8fafc' : '#0f172a', lineHeight: '1.4' }}>
+                  {selectedNode.title}
+                </h3>
+              </div>
+              <button
+                onClick={() => setSelectedNode(null)}
+                title="關閉面板"
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: isDark ? '#94a3b8' : '#64748b',
+                  cursor: 'pointer',
+                  padding: '0.25rem',
+                  borderRadius: '0.35rem',
+                  flexShrink: 0
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* 面板內容滾動區 */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '1.1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+              {/* 操作按鈕：重新聚焦鏡頭 */}
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  onClick={() => focusCameraOnNode(selectedNode)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    padding: '0.35rem 0.75rem',
+                    borderRadius: '0.4rem',
+                    border: 'none',
+                    background: '#0ea5e9',
+                    color: '#ffffff',
+                    fontSize: '0.78rem',
+                    fontWeight: '600',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <Compass size={14} /> 鏡頭定位至此專利
+                </button>
+                {selectedNode.date && (
+                  <span style={{
+                    fontSize: '0.76rem',
+                    padding: '0.35rem 0.65rem',
+                    borderRadius: '0.4rem',
+                    background: isDark ? 'rgba(30,41,59,0.8)' : '#f1f5f9',
+                    color: isDark ? '#cbd5e1' : '#475569'
+                  }}>
+                    日期：{selectedNode.date}
+                  </span>
+                )}
+              </div>
+
+              {/* 專利分類標籤 (依左側心智圖階層順序) */}
+              {selectedNode.hierarchyTags.length > 0 && (
+                <div>
+                  <div style={{ fontSize: '0.78rem', fontWeight: '700', color: isDark ? '#94a3b8' : '#64748b', marginBottom: '0.45rem' }}>
+                    📌 心智圖分類特徵
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                    {selectedNode.hierarchyTags.map((tag, idx) => (
+                      <span
+                        key={idx}
+                        style={{
+                          fontSize: '0.73rem',
+                          padding: '0.2rem 0.55rem',
+                          borderRadius: '0.35rem',
+                          background: isDark ? 'rgba(56, 189, 248, 0.12)' : '#e0f2fe',
+                          color: isDark ? '#7dd3fc' : '#0369a1',
+                          border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.25)' : '#bae6fd'}`
+                        }}
+                      >
+                        <strong>{tag.levelName}</strong>: {tag.value}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 專利內容摘要區 */}
+              <div
+                style={{
+                  padding: '0.9rem',
+                  borderRadius: '0.6rem',
+                  background: isDark ? 'rgba(30, 41, 59, 0.55)' : '#f8fafc',
+                  border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : '#e2e8f0'}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.6rem'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.84rem', fontWeight: '700', color: isDark ? '#f1f5f9' : '#0f172a' }}>
+                  <FileText size={15} color="#0ea5e9" /> 專利內容摘要
+                </div>
+                <p style={{ margin: 0, fontSize: '0.82rem', color: isDark ? '#cbd5e1' : '#334155', lineHeight: '1.6' }}>
+                  {selectedNode.summary}
+                </p>
+                {selectedNode.aiBrief && selectedNode.aiBrief !== selectedNode.summary && (
+                  <p style={{ margin: 0, fontSize: '0.8rem', color: isDark ? '#94a3b8' : '#475569', lineHeight: '1.5' }}>
+                    <strong style={{ color: isDark ? '#e2e8f0' : '#1e293b' }}>AI 技術簡述：</strong>{selectedNode.aiBrief}
+                  </p>
+                )}
+                {selectedNode.techEffect && (
+                  <p style={{ margin: 0, fontSize: '0.8rem', color: isDark ? '#94a3b8' : '#475569', lineHeight: '1.5' }}>
+                    <strong style={{ color: isDark ? '#e2e8f0' : '#1e293b' }}>技術功效：</strong>{selectedNode.techEffect}
+                  </p>
+                )}
+                {selectedNode.assignee && (
+                  <div style={{ fontSize: '0.75rem', color: isDark ? '#94a3b8' : '#64748b', marginTop: '0.2rem' }}>
+                    專利權人：{selectedNode.assignee}
+                  </div>
+                )}
+              </div>
+
+              {/* 關聯主題／專利『關聯度分數』進度條 */}
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.6rem' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.84rem', fontWeight: '700', color: isDark ? '#f1f5f9' : '#0f172a' }}>
+                    <Sparkles size={15} color="#f59e0b" /> 相關主題關聯度分析 ({relatedNodesList.length})
+                  </span>
+                  <span style={{ fontSize: '0.72rem', color: isDark ? '#94a3b8' : '#64748b' }}>點擊項目可飛躍聚焦</span>
+                </div>
+
+                {relatedNodesList.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                    {relatedNodesList.map(({ node: relNode, scorePct, sharedTopics }) => (
+                      <button
+                        key={relNode.id}
+                        onClick={() => handleNodeClick(relNode)}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '0.7rem 0.8rem',
+                          borderRadius: '0.55rem',
+                          background: isDark ? 'rgba(30, 41, 59, 0.5)' : '#ffffff',
+                          border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : '#e2e8f0'}`,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.4rem',
+                          transition: 'all 0.15s'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', width: '100%' }}>
+                          <span style={{
+                            fontSize: '0.8rem',
+                            fontWeight: '600',
+                            color: isDark ? '#f1f5f9' : '#0f172a',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            flex: 1
+                          }}>
+                            {relNode.title}
+                          </span>
+                          <span style={{
+                            fontSize: '0.82rem',
+                            fontWeight: '800',
+                            color: scorePct >= 70 ? '#10b981' : (scorePct >= 45 ? '#0ea5e9' : '#f59e0b'),
+                            flexShrink: 0
+                          }}>
+                            {scorePct}%
+                          </span>
+                        </div>
+
+                        {/* 關聯度分數百分比進度條 */}
+                        <div
+                          style={{
+                            width: '100%',
+                            height: '6px',
+                            borderRadius: '999px',
+                            background: isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0',
+                            overflow: 'hidden'
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${scorePct}%`,
+                              height: '100%',
+                              borderRadius: '999px',
+                              background: getScoreBarColor(scorePct),
+                              transition: 'width 0.35s ease'
+                            }}
+                          />
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.71rem', color: isDark ? '#94a3b8' : '#64748b', width: '100%' }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '85%' }}>
+                            {relNode.pubNo} {sharedTopics.length > 0 ? `· ${sharedTopics[0]}` : ''}
+                          </span>
+                          <ArrowRight size={12} />
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '0.8rem', color: isDark ? '#94a3b8' : '#64748b', padding: '0.75rem', textAlign: 'center', borderRadius: '0.5rem', border: `1px dashed ${isDark ? '#334155' : '#cbd5e1'}` }}>
+                    此專利暫無超過門檻的強關聯主題
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default ForceGraph3DView;
+

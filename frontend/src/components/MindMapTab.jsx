@@ -9,6 +9,7 @@ import { Upload, Plus, Trash2, RotateCcw, ArrowLeft, Check, Sparkles, Search, La
 
 const HeatmapView = lazy(() => import('./HeatmapView'));
 const SunburstView = lazy(() => import('./SunburstView'));
+const ForceGraph3DView = lazy(() => import('./ForceGraph3DView'));
 const LifeCycleChart = lazy(() => import('./LifeCycleChart'));
 const PatentTrendChart = lazy(() => import('./PatentTrendChart'));
 const IpcCirclePackingChart = lazy(() => import('./IpcCirclePackingChart'));
@@ -1834,6 +1835,22 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
                     >
                       🍩 旭日圖
                     </button>
+                    <button
+                      onClick={() => setHierarchyType('3d-graph')}
+                      style={{
+                        padding: '0.4rem 0.95rem',
+                        borderRadius: '0.45rem',
+                        background: hierarchyType === '3d-graph' ? '#0ea5e9' : 'transparent',
+                        border: 'none',
+                        color: hierarchyType === '3d-graph' ? '#ffffff' : (treeTheme === 'dark' ? '#94a3b8' : '#64748b'),
+                        fontWeight: 'bold',
+                        fontSize: '0.82rem',
+                        cursor: 'pointer',
+                        transition: 'all 0.2s ease'
+                      }}
+                    >
+                      🕸️ 3D圖譜
+                    </button>
                   </div>
 
                   {/* Day/Night Theme Switcher (similar to Heatmap layout, located to the right) */}
@@ -1918,6 +1935,23 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
                   />
                 </Suspense>
               </div>
+
+              {viewMode === 'tree' && hierarchyType === '3d-graph' && (
+                <div style={{ width: '100%', height: '100%' }}>
+                  <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', minHeight: '600px', color: 'var(--color-text-muted)', fontSize: '1rem' }}>載入 3D 知識圖譜中...</div>}>
+                    <ForceGraph3DView
+                      treeData={treeData}
+                      levelHierarchy={levelHierarchy}
+                      setLevelHierarchy={setLevelHierarchy}
+                      showOtherCategories={showOtherCategories}
+                      setShowOtherCategories={setShowOtherCategories}
+                      onCaptureReady={setCaptureImage}
+                      authState={authState}
+                      theme={treeTheme}
+                    />
+                  </Suspense>
+                </div>
+              )}
 
               <div style={{ display: viewMode === 'heatmap' ? 'block' : 'none', width: '100%', height: '100%' }}>
                 <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', minHeight: '600px', color: 'var(--color-text-muted)', fontSize: '1rem' }}>Loading Heatmap...</div>}>
