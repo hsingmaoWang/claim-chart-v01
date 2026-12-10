@@ -57,6 +57,8 @@ const ForceGraph3DView = ({
   const containerRef = useRef(null);
   const canvasWrapperRef = useRef(null);
   const fgRef = useRef(null);
+  const preFullscreenDimsRef = useRef({ width: 900, height: 680 });
+  const wasFullscreenRef = useRef(false);
 
   const [dims, setDims] = useState({ width: 900, height: 680 });
   const [hoverNode, setHoverNode] = useState(null);
@@ -73,7 +75,12 @@ const ForceGraph3DView = ({
   useEffect(() => {
     const handleFsChange = () => {
       const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-      setIsNativeFullscreen(Boolean(fsEl && fsEl === containerRef.current));
+      const nowNativeFs = Boolean(fsEl && fsEl === containerRef.current);
+      if (!nowNativeFs && wasFullscreenRef.current) {
+        // 退出全螢幕瞬間立即還原進入前尺寸，避免舊 canvas 尺寸撐住容器造成漸進式縮小
+        setDims(preFullscreenDimsRef.current);
+      }
+      setIsNativeFullscreen(nowNativeFs);
     };
     document.addEventListener('fullscreenchange', handleFsChange);
     document.addEventListener('webkitfullscreenchange', handleFsChange);
@@ -83,12 +90,36 @@ const ForceGraph3DView = ({
     };
   }, []);
 
+  // 當退出全螢幕 (包含原生 ESC 或 CSS 滿版模式) 時，同步還原並校正尺寸
+  useEffect(() => {
+    if (wasFullscreenRef.current && !isFullscreen) {
+      setDims(preFullscreenDimsRef.current);
+      const rafId = requestAnimationFrame(() => {
+        const el = canvasWrapperRef.current;
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            setDims({ width: Math.floor(rect.width), height: Math.floor(rect.height) });
+          }
+        }
+        if (fgRef.current && !selectedNode) {
+          fgRef.current.zoomToFit(350, 45);
+        }
+      });
+      wasFullscreenRef.current = false;
+      return () => cancelAnimationFrame(rafId);
+    }
+    wasFullscreenRef.current = isFullscreen;
+  }, [isFullscreen, selectedNode]);
+
   // 切換全螢幕模式 (優先使用原生 Fullscreen API，失敗時降級為 CSS 滿版模式)
   const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current;
     if (!el) return;
 
     if (isFullscreen) {
+      // 退出前先將 dims 立即復原為進入全螢幕前尺寸
+      setDims(preFullscreenDimsRef.current);
       if (isNativeFullscreen) {
         try {
           if (document.exitFullscreen) await document.exitFullscreen();
@@ -99,6 +130,20 @@ const ForceGraph3DView = ({
       }
       setIsFallbackFullscreen(false);
     } else {
+      // 進入全螢幕前記錄目前原始容器尺寸
+      const wrapper = canvasWrapperRef.current;
+      if (wrapper) {
+        const rect = wrapper.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          preFullscreenDimsRef.current = {
+            width: Math.floor(rect.width),
+            height: Math.floor(rect.height)
+          };
+        }
+      } else {
+        preFullscreenDimsRef.current = dims;
+      }
+
       try {
         if (el.requestFullscreen) {
           await el.requestFullscreen();
@@ -112,7 +157,7 @@ const ForceGraph3DView = ({
         setIsFallbackFullscreen(true);
       }
     }
-  }, [isFullscreen, isNativeFullscreen]);
+  }, [isFullscreen, isNativeFullscreen, dims]);
 
   // 監測容器尺寸變化，使 3D Canvas 自動適應視窗
   useEffect(() => {
@@ -390,7 +435,7 @@ const ForceGraph3DView = ({
         display: 'flex',
         width: isFallbackFullscreen ? '100vw' : '100%',
         minHeight: isFullscreen ? '100vh' : '80vh',
-        height: isFullscreen ? '100vh' : '100%',
+        height: isFullscreen ? '100vh' : '80vh',
         position: isFallbackFullscreen ? 'fixed' : 'relative',
         ...(isFallbackFullscreen ? { top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999 } : {}),
         background: isDark ? '#050816' : '#f8fafc',
@@ -541,8 +586,9 @@ const ForceGraph3DView = ({
           flex: 1,
           position: 'relative',
           minWidth: 0,
-          height: '100%',
-          minHeight: '80vh'
+          minHeight: 0,
+          height: isFullscreen ? '100vh' : '80vh',
+          overflow: 'hidden'
         }}
       >
         {/* 左上角搜尋與控制列 */}
@@ -805,48 +851,50 @@ const ForceGraph3DView = ({
           <span>節點：{graphData.nodes.length} 件專利 ｜ 語意連線：{graphData.links.length} 條 ｜ 左鍵旋轉・滾輪縮放・點擊節點聚焦與展開分析</span>
         </div>
 
-        {/* 3D Force Graph 畫布 */}
-        {graphData.nodes.length > 0 ? (
-          <ForceGraph3D
-            ref={fgRef}
-            width={dims.width}
-            height={dims.height}
-            graphData={graphData}
-            backgroundColor={isDark ? '#050816' : '#f8fafc'}
-            rendererConfig={{ preserveDrawingBuffer: true, antialias: true }}
-            nodeThreeObject={nodeThreeObject}
-            nodeThreeObjectExtend={false}
-            nodeLabel={(node) =>
-              `<div style="padding:6px 10px;border-radius:6px;background:rgba(15,23,42,0.92);color:#f8fafc;font-size:12px;max-width:260px;line-height:1.45;border:1px solid ${node.color};">` +
-              `<div style="font-weight:700;color:${node.color};margin-bottom:2px;">${node.pubNo} (${node.group})</div>` +
-              `<div>${node.title}</div>` +
-              `</div>`
-            }
-            linkColor={(link) => {
-              if (highlightLinks.has(link)) {
-                return isDark ? '#ffe600' : '#0284c7';
+        {/* 3D Force Graph 畫布 (絕對定位隔離尺寸，避免 WebGL Canvas 反向撐住 Flex 容器) */}
+        <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
+          {graphData.nodes.length > 0 ? (
+            <ForceGraph3D
+              ref={fgRef}
+              width={dims.width}
+              height={dims.height}
+              graphData={graphData}
+              backgroundColor={isDark ? '#050816' : '#f8fafc'}
+              rendererConfig={{ preserveDrawingBuffer: true, antialias: true }}
+              nodeThreeObject={nodeThreeObject}
+              nodeThreeObjectExtend={false}
+              nodeLabel={(node) =>
+                `<div style="padding:6px 10px;border-radius:6px;background:rgba(15,23,42,0.92);color:#f8fafc;font-size:12px;max-width:260px;line-height:1.45;border:1px solid ${node.color};">` +
+                `<div style="font-weight:700;color:${node.color};margin-bottom:2px;">${node.pubNo} (${node.group})</div>` +
+                `<div>${node.title}</div>` +
+                `</div>`
               }
-              if (activeFocusNode || activeGroupFilter) {
-                return isDark ? 'rgba(0, 245, 255, 0.08)' : 'rgba(100, 116, 139, 0.1)';
-              }
-              return isDark ? 'rgba(0, 245, 255, 0.42)' : 'rgba(100, 116, 139, 0.28)';
-            }}
-            linkWidth={(link) => (highlightLinks.has(link) ? 2.6 : (isDark ? 0.9 : 0.7))}
-            linkOpacity={0.9}
-            linkDirectionalParticles={(link) => (highlightLinks.has(link) ? 4 : 0)}
-            linkDirectionalParticleWidth={2.6}
-            linkDirectionalParticleSpeed={0.009}
-            linkDirectionalParticleColor={() => (isDark ? '#00f5ff' : '#0ea5e9')}
-            onNodeHover={(node) => setHoverNode(node || null)}
-            onNodeClick={handleNodeClick}
-            onBackgroundClick={() => setSelectedNode(null)}
-            cooldownTicks={90}
-          />
-        ) : (
-          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', color: isDark ? '#94a3b8' : '#64748b' }}>
-            尚無足夠專利資料可建立 3D 知識圖譜
-          </div>
-        )}
+              linkColor={(link) => {
+                if (highlightLinks.has(link)) {
+                  return isDark ? '#ffe600' : '#0284c7';
+                }
+                if (activeFocusNode || activeGroupFilter) {
+                  return isDark ? 'rgba(0, 245, 255, 0.08)' : 'rgba(100, 116, 139, 0.1)';
+                }
+                return isDark ? 'rgba(0, 245, 255, 0.42)' : 'rgba(100, 116, 139, 0.28)';
+              }}
+              linkWidth={(link) => (highlightLinks.has(link) ? 2.6 : (isDark ? 0.9 : 0.7))}
+              linkOpacity={0.9}
+              linkDirectionalParticles={(link) => (highlightLinks.has(link) ? 4 : 0)}
+              linkDirectionalParticleWidth={2.6}
+              linkDirectionalParticleSpeed={0.009}
+              linkDirectionalParticleColor={() => (isDark ? '#00f5ff' : '#0ea5e9')}
+              onNodeHover={(node) => setHoverNode(node || null)}
+              onNodeClick={handleNodeClick}
+              onBackgroundClick={() => setSelectedNode(null)}
+              cooldownTicks={90}
+            />
+          ) : (
+            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', color: isDark ? '#94a3b8' : '#64748b' }}>
+              尚無足夠專利資料可建立 3D 知識圖譜
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 右側滑出面板：專利內容摘要 & 關聯度分數進度條 */}
