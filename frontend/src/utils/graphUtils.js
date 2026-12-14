@@ -50,7 +50,8 @@ const ASSIGNEE_CANDIDATES = [
 ];
 
 const DATE_CANDIDATES = [
-  'Application Date', 'Publication Date', '申請日', '公開日', '公告日'
+  'Application Date', 'application date', '申請日', '申請日期', 'app_date', 'application_date',
+  'Publication Date', '公開日', '公告日'
 ];
 
 const STOP_WORDS = new Set([

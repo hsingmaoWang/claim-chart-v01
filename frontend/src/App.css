@@ -381,3 +381,11 @@ body.downloading-excel *:hover {
 .js-plotly-plot .annotation-arrow-g path {
   stroke-dasharray: 4px 3px !important;
 }
+
+/* 3D Force Graph - Remove outer dark wrapper box of float-tooltip */
+.float-tooltip-kap {
+  background: transparent !important;
+  padding: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+}

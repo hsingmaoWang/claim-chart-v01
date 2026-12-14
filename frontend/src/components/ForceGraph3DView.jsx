@@ -290,25 +290,93 @@ const ForceGraph3DView = ({
     );
   }, []);
 
+  const stopIntroRotationRef = useRef(null);
+
   const handleNodeClick = useCallback((node) => {
     if (!node) return;
+    if (stopIntroRotationRef.current) {
+      stopIntroRotationRef.current();
+    }
     setSelectedNode(node);
     focusCameraOnNode(node);
   }, [focusCameraOnNode]);
 
   const handleResetCamera = useCallback(() => {
     if (!fgRef.current) return;
+    if (stopIntroRotationRef.current) {
+      stopIntroRotationRef.current();
+    }
     fgRef.current.zoomToFit(700, 40);
   }, []);
 
-  // 當 graphData 首次載入或切換階層後自動適配視野
+  // 當 graphData 首次載入或切換階層後自動適配視野，並執行 4 秒平滑減速水平旋轉動畫
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (fgRef.current && graphData.nodes.length > 0) {
-        fgRef.current.zoomToFit(600, 45);
+    if (graphData.nodes.length === 0) return;
+
+    let rafId = null;
+    let controls = null;
+    let isStopped = false;
+
+    const stopIntroRotation = () => {
+      if (isStopped) return;
+      isStopped = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
       }
-    }, 650);
-    return () => clearTimeout(timer);
+      if (controls) {
+        controls.autoRotate = false;
+        controls.autoRotateSpeed = 0;
+        controls.removeEventListener('start', stopIntroRotation);
+      }
+    };
+    stopIntroRotationRef.current = stopIntroRotation;
+
+    const fitTimer = setTimeout(() => {
+      if (fgRef.current && graphData.nodes.length > 0) {
+        fgRef.current.zoomToFit(700, 45);
+      }
+    }, 500);
+
+    const startRotateTimer = setTimeout(() => {
+      if (!fgRef.current || isStopped) return;
+      controls = typeof fgRef.current.controls === 'function' ? fgRef.current.controls() : null;
+      if (!controls) return;
+
+      const initialSpeed = 2.6;
+      const durationMs = 4000;
+      const startTime = performance.now();
+
+      controls.autoRotate = true;
+      controls.autoRotateSpeed = initialSpeed;
+      controls.addEventListener('start', stopIntroRotation);
+
+      const animateDecel = (now) => {
+        if (isStopped) return;
+        const elapsed = now - startTime;
+        const progress = Math.min(1, elapsed / durationMs);
+        // 平滑減速曲線 (由轉動慢慢減速到完全靜止)
+        const factor = Math.pow(1 - progress, 2.2);
+        controls.autoRotateSpeed = initialSpeed * factor;
+
+        if (progress < 1) {
+          rafId = requestAnimationFrame(animateDecel);
+        } else {
+          stopIntroRotation();
+        }
+      };
+
+      rafId = requestAnimationFrame(animateDecel);
+    }, 150);
+
+    return () => {
+      clearTimeout(fitTimer);
+      clearTimeout(startRotateTimer);
+      stopIntroRotation();
+      if (stopIntroRotationRef.current === stopIntroRotation) {
+        stopIntroRotationRef.current = null;
+      }
+    };
   }, [graphData.nodes.length, levelHierarchy]);
 
   // 左側階層拖曳結束處理
@@ -380,26 +448,67 @@ const ForceGraph3DView = ({
     }
   }, [onCaptureReady, captureImage]);
 
-  // 節點 3D 物件渲染：球體 + 懸浮專利標題 (SpriteText)
+  // 日間模式節點霓虹光暈共用貼圖 (僅建立一次，透過 SpriteMaterial color 著色)
+  const glowTexture = useMemo(() => {
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const half = size / 2;
+    const grad = ctx.createRadialGradient(half, half, half * 0.15, half, half, half);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+    grad.addColorStop(0.38, 'rgba(255, 255, 255, 0.55)');
+    grad.addColorStop(0.7, 'rgba(255, 255, 255, 0.18)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }, []);
+
+  // 節點 3D 物件渲染：球體 + 日間霓虹光暈 + 懸浮專利標題 (SpriteText)
   const nodeThreeObject = useCallback((node) => {
     const group = new THREE.Group();
     const isDimmed = (activeFocusNode || activeGroupFilter) && !highlightNodes.has(node.id);
     const isSelected = selectedNode && selectedNode.id === node.id;
 
     const radius = Math.max(3.2, Math.sqrt(node.val || 4) * 1.65);
-    const geometry = new THREE.SphereGeometry(isSelected ? radius * 1.28 : radius, 18, 18);
+    const effectiveRadius = isSelected ? radius * 1.28 : radius;
+    const geometry = new THREE.SphereGeometry(effectiveRadius, 18, 18);
     const nodeHex = node.color || (isDark ? '#00f5ff' : '#0284c7');
+    const baseColor = new THREE.Color(nodeHex);
+    const brighterNeonColor = baseColor.clone().lerp(new THREE.Color('#ffffff'), 0.28);
+
     const material = new THREE.MeshLambertMaterial({
       color: nodeHex,
       transparent: true,
       opacity: isDimmed ? 0.16 : 0.96,
-      emissive: new THREE.Color(isDark ? nodeHex : (isSelected ? nodeHex : '#000000')),
+      emissive: isDark
+        ? baseColor
+        : brighterNeonColor,
       emissiveIntensity: isDark
         ? (isSelected ? 0.8 : (isDimmed ? 0.06 : 0.42))
-        : (isSelected ? 0.45 : 0)
+        : (isSelected ? 0.55 : (isDimmed ? 0.04 : 0.28))
     });
     const sphere = new THREE.Mesh(geometry, material);
     group.add(sphere);
+
+    // 日間模式下為節點加上較原色稍亮的霓虹外光暈 (Neon Glow)
+    if (!isDark) {
+      const glowMat = new THREE.SpriteMaterial({
+        map: glowTexture,
+        color: brighterNeonColor,
+        transparent: true,
+        opacity: isDimmed ? 0.08 : (isSelected ? 0.92 : 0.65),
+        depthWrite: false
+      });
+      const glowSprite = new THREE.Sprite(glowMat);
+      const glowSize = effectiveRadius * 3.8;
+      glowSprite.scale.set(glowSize, glowSize, 1);
+      group.add(glowSprite);
+    }
 
     if (showLabels && (!isDimmed || isSelected)) {
       const sprite = new SpriteText(node.floatingLabel || node.pubNo);
@@ -419,7 +528,7 @@ const ForceGraph3DView = ({
     }
 
     return group;
-  }, [activeFocusNode, activeGroupFilter, highlightNodes, selectedNode, showLabels, isDark]);
+  }, [activeFocusNode, activeGroupFilter, highlightNodes, selectedNode, showLabels, isDark, glowTexture]);
 
   // 關聯度進度條顏色輔助
   const getScoreBarColor = (pct) => {
@@ -449,7 +558,7 @@ const ForceGraph3DView = ({
           flexShrink: 0,
           padding: '1.15rem 1.15rem 4.5rem 1.15rem',
           borderRight: `1px solid ${isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)'}`,
-          background: isDark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(241, 245, 249, 0.95)',
+          background: isDark ? 'rgba(39, 59, 104, 0.92)' : 'rgba(241, 245, 249, 0.95)',
           zIndex: 10,
           display: 'flex',
           flexDirection: 'column',
@@ -848,7 +957,7 @@ const ForceGraph3DView = ({
             pointerEvents: 'none'
           }}
         >
-          <span>節點：{graphData.nodes.length} 件專利 ｜ 語意連線：{graphData.links.length} 條 ｜ 左鍵旋轉・滾輪縮放・點擊節點聚焦與展開分析</span>
+          <span>節點：{graphData.nodes.length} 件次專利 ｜ 語意連線：{graphData.links.length} 條 ｜ 左鍵旋轉・滾輪縮放・點擊節點聚焦與展開分析</span>
         </div>
 
         {/* 3D Force Graph 畫布 (絕對定位隔離尺寸，避免 WebGL Canvas 反向撐住 Flex 容器) */}
@@ -864,9 +973,9 @@ const ForceGraph3DView = ({
               nodeThreeObject={nodeThreeObject}
               nodeThreeObjectExtend={false}
               nodeLabel={(node) =>
-                `<div style="padding:6px 10px;border-radius:6px;background:rgba(15,23,42,0.92);color:#f8fafc;font-size:12px;max-width:260px;line-height:1.45;border:1px solid ${node.color};">` +
-                `<div style="font-weight:700;color:${node.color};margin-bottom:2px;">${node.pubNo} (${node.group})</div>` +
-                `<div>${node.title}</div>` +
+                `<div style="padding:7px 11px;border-radius:7px;background:${isDark ? 'rgba(15,23,42,0.94)' : 'rgba(255,255,255,0.97)'};color:${isDark ? '#f8fafc' : '#0f172a'};font-size:12px;max-width:270px;line-height:1.45;border:1.5px solid ${node.color};box-shadow:${isDark ? '0 8px 20px rgba(0,0,0,0.45)' : '0 6px 18px rgba(15,23,42,0.16)'};">` +
+                `<div style="font-weight:700;color:${node.color};margin-bottom:3px;">${node.pubNo} (${node.group})</div>` +
+                `<div style="color:${isDark ? '#f1f5f9' : '#1e293b'};font-weight:500;">${node.title}</div>` +
                 `</div>`
               }
               linkColor={(link) => {
@@ -887,7 +996,8 @@ const ForceGraph3DView = ({
               onNodeHover={(node) => setHoverNode(node || null)}
               onNodeClick={handleNodeClick}
               onBackgroundClick={() => setSelectedNode(null)}
-              cooldownTicks={90}
+              d3AlphaDecay={0.028}
+              d3VelocityDecay={0.35}
             />
           ) : (
             <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', color: isDark ? '#94a3b8' : '#64748b' }}>
@@ -1006,7 +1116,7 @@ const ForceGraph3DView = ({
                     background: isDark ? 'rgba(30,41,59,0.8)' : '#f1f5f9',
                     color: isDark ? '#cbd5e1' : '#475569'
                   }}>
-                    日期：{selectedNode.date}
+                    申請日：{selectedNode.date}
                   </span>
                 )}
               </div>
@@ -1060,9 +1170,14 @@ const ForceGraph3DView = ({
                     <strong style={{ color: isDark ? '#e2e8f0' : '#1e293b' }}>AI 技術簡述：</strong>{selectedNode.aiBrief}
                   </p>
                 )}
+                {selectedNode.techMeans && (
+                  <p style={{ margin: 0, fontSize: '0.8rem', color: isDark ? '#94a3b8' : '#475569', lineHeight: '1.5' }}>
+                    <strong style={{ color: isDark ? '#e2e8f0' : '#1e293b' }}>技術特徵手段：</strong>{selectedNode.techMeans}
+                  </p>
+                )}
                 {selectedNode.techEffect && (
                   <p style={{ margin: 0, fontSize: '0.8rem', color: isDark ? '#94a3b8' : '#475569', lineHeight: '1.5' }}>
-                    <strong style={{ color: isDark ? '#e2e8f0' : '#1e293b' }}>技術功效：</strong>{selectedNode.techEffect}
+                    <strong style={{ color: isDark ? '#e2e8f0' : '#1e293b' }}>解決問題/效益：</strong>{selectedNode.techEffect}
                   </p>
                 )}
                 {selectedNode.assignee && (

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useRef, useCallback, useEffect, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import Loader from './Loader';
 import MindMapTree from './MindMapTree';
@@ -17,6 +17,8 @@ const CountryAnalysisChart = lazy(() => import('./CountryAnalysisChart'));
 
 const MindMapTab = ({ authState, getAuthHeaders }) => {
   const [appState, setAppState] = useState('idle'); // idle, processing, review_stage1, processing_stage2, tree
+  const chartContainerRef = useRef(null);
+  const prevAppStateRef = useRef('idle');
   const [viewMode, setViewMode] = useState('tree'); // 'tree', 'heatmap', 'lifecycle', 'country', 'trend', or 'ipc'
   const [hierarchyType, setHierarchyType] = useState('mindmap'); // 'mindmap' or 'sunburst'
   const [treeTheme, setTreeTheme] = useState('light'); // default: light (day) mode for tree & sunburst
@@ -25,6 +27,20 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
   const [fileInfo, setFileInfo] = useState(null);
   const [treeData, setTreeData] = useState(null);
   const [loaderMessage, setLoaderMessage] = useState('AI is analyzing and modeling patent taxonomy tree (Stage 1)...');
+
+  // 最先進入繪圖頁面時，自動將繪圖容器捲動至視窗上下置中位置
+  useEffect(() => {
+    if (prevAppStateRef.current !== 'tree' && appState === 'tree' && treeData) {
+      const timer = setTimeout(() => {
+        if (chartContainerRef.current) {
+          chartContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 100);
+      prevAppStateRef.current = appState;
+      return () => clearTimeout(timer);
+    }
+    prevAppStateRef.current = appState;
+  }, [appState, treeData]);
 
   // Classification Settings Modal State
   const [isClassificationModalOpen, setIsClassificationModalOpen] = useState(false);
@@ -1629,7 +1645,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
 
       {
         appState === 'tree' && treeData && (
-          <div className="mindmap-workspace" style={{ display: 'flex', flexDirection: 'column', flex: 1, gap: '1rem', height: '100%', minWidth: '70vw', width: '100%', margin: '0 auto', transform: 'translateX(120px)' }}>
+          <div ref={chartContainerRef} className="mindmap-workspace" style={{ display: 'flex', flexDirection: 'column', flex: 1, gap: '1rem', height: '100%', minWidth: '70vw', width: '100%', margin: '0 auto', transform: 'translateX(120px)' }}>
 
             <div className="mindmap-controls glass-panel" style={{ padding: '0.75rem 1rem', borderRadius: '1rem', border: '1px solid var(--color-border)', background: 'linear-gradient(135deg, rgba(44, 139, 255, 0.7), rgba(86, 221, 251, 0.7))', display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'center' }}>
               {/* Requirement 1: Gear button moved to the far left to open settings modal */}
