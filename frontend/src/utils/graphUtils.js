@@ -146,7 +146,9 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
     theme = 'dark',
     showOtherCategories = true,
     minScorePct = 18,
-    maxLinksPerNode = 6
+    maxLinksPerNode = 6,
+    groupIndexMap = null,
+    coloringLevelKey = null
   } = options;
 
   if (!Array.isArray(patentsArray) || patentsArray.length === 0) {
@@ -161,8 +163,8 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
 
   const palette = theme === 'dark' ? DARK_GROUP_PALETTE : LIGHT_GROUP_PALETTE;
 
-  // 1. 決定群組依據 (左側心智圖階層順序的第一層)
-  const primaryLevelKey = levelHierarchy?.[0]?.key || '應用領域';
+  // 1. 決定群組著色依據 (預設為左側階層順序的第一層，或由使用者點選指定層級)
+  const groupLevelKey = coloringLevelKey || levelHierarchy?.[0]?.key || '應用領域';
 
   // 2. 建構 Nodes 與文本 Tokens
   const groupSet = new Map(); // groupName -> { name, count, color }
@@ -202,11 +204,13 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
       cleanTagSetByLevel.set(lvl.key, cleanSet);
     });
 
-    const primaryVals = tagSetByLevel.get(primaryLevelKey) || ['其他'];
+    const primaryVals = tagSetByLevel.get(groupLevelKey) || ['其他'];
     const groupName = primaryVals[0] || '其他';
 
     if (!groupSet.has(groupName)) {
-      const groupIndex = groupSet.size;
+      const groupIndex = (groupIndexMap && groupIndexMap.has(groupName))
+        ? groupIndexMap.get(groupName)
+        : groupSet.size;
       const color = palette[groupIndex % palette.length];
       groupSet.set(groupName, { name: groupName, count: 0, color, groupIndex });
     }
@@ -261,6 +265,7 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
   // 3. 計算每個文件的正規化 TF-IDF 向量，並建立倒排索引以跳過無關配對
   const numDocs = nodes.length;
   const maxTermDf = Math.max(2, Math.floor(numDocs * 0.45));
+  const maxTagPostingSize = Math.max(80, Math.min(300, Math.floor(numDocs * 0.25)));
   const postings = new Map(); // key -> Array<docIdx>
 
   const addPosting = (key, docIdx) => {
@@ -288,12 +293,26 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
     return { vec, norm: Math.sqrt(normSq) || 1 };
   });
 
+  // 統計分類標籤頻率，避免超高頻大類在倒排索引中產生 O(N^2) 配對爆炸
+  const tagDocLists = new Map();
   nodes.forEach((node, docIdx) => {
     node.cleanTagSetByLevel.forEach((cleanSet, lvlKey) => {
       cleanSet.forEach((val) => {
-        addPosting(`g:${lvlKey}:${val}`, docIdx);
+        const key = `g:${lvlKey}:${val}`;
+        let list = tagDocLists.get(key);
+        if (!list) {
+          list = [];
+          tagDocLists.set(key, list);
+        }
+        list.push(docIdx);
       });
     });
+  });
+
+  tagDocLists.forEach((docList, key) => {
+    if (docList.length <= maxTagPostingSize) {
+      postings.set(key, docList);
+    }
   });
 
   // 4. 透過倒排索引找出候選配對，計算語意關聯強度 (分類維度權重 60% + 文本語意 TF-IDF 40%)
@@ -416,6 +435,150 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
     links,
     groups: Array.from(groupSet.values())
   };
+};
+
+/**
+ * 計算單筆專利在指定著色依據與前置階層下的唯一路徑鍵 (Leaf Key)
+ */
+export const getPatentSelectionLeafKey = (patent, levelHierarchy = [], coloringLevelKey = null, showOtherCategories = true) => {
+  const groupLevelKey = coloringLevelKey || levelHierarchy?.[0]?.key || '應用領域';
+  const coloringIdx = Math.max(0, levelHierarchy.findIndex(l => l.key === groupLevelKey));
+  const precedingLevels = coloringIdx > 0 ? levelHierarchy.slice(0, coloringIdx) : [];
+
+  const groupName = parseCategoryValues(patent[groupLevelKey], showOtherCategories)[0] || '其他';
+  if (precedingLevels.length === 0) return groupName;
+
+  const parts = [groupName];
+  precedingLevels.forEach((lvl) => {
+    const val = parseCategoryValues(patent[lvl.key], showOtherCategories)[0] || '其他';
+    parts.push(val);
+  });
+  return parts.join(' >>> ');
+};
+
+/**
+ * 快速統計專利清單的群組分佈 (O(N)，不計算 TF-IDF 與連線，支援非第1層著色時依前面階層展開樹狀筆數)
+ */
+export const summarizePatentGroups = (patentsArray, levelHierarchy = [], options = {}) => {
+  const { theme = 'dark', showOtherCategories = true, coloringLevelKey = null } = options;
+  const fallbackKey = levelHierarchy?.[0]?.key || '應用領域';
+  const groupLevelKey = coloringLevelKey || fallbackKey;
+  const coloringIdx = Math.max(0, levelHierarchy.findIndex(l => l.key === groupLevelKey));
+  const groupLevelName = levelHierarchy?.[coloringIdx]?.name || groupLevelKey;
+  const precedingLevels = coloringIdx > 0 ? levelHierarchy.slice(0, coloringIdx) : [];
+
+  if (!Array.isArray(patentsArray) || patentsArray.length === 0) {
+    return {
+      totalCount: 0,
+      groups: [],
+      primaryLevelName: groupLevelName,
+      primaryLevelKey: groupLevelKey,
+      precedingLevels,
+      leafCountMap: new Map(),
+      allLeafKeys: []
+    };
+  }
+
+  const palette = theme === 'dark' ? DARK_GROUP_PALETTE : LIGHT_GROUP_PALETTE;
+  const groupMap = new Map();
+  const leafCountMap = new Map();
+
+  patentsArray.forEach((patent) => {
+    const groupName = parseCategoryValues(patent[groupLevelKey], showOtherCategories)[0] || '其他';
+    if (!groupMap.has(groupName)) {
+      const groupIndex = groupMap.size;
+      groupMap.set(groupName, {
+        name: groupName,
+        count: 0,
+        groupIndex,
+        color: palette[groupIndex % palette.length],
+        pathKey: groupName,
+        childrenMap: new Map(),
+        leafKeysSet: new Set()
+      });
+    }
+    const rootNode = groupMap.get(groupName);
+    rootNode.count += 1;
+
+    if (precedingLevels.length === 0) {
+      rootNode.leafKeysSet.add(groupName);
+      leafCountMap.set(groupName, (leafCountMap.get(groupName) || 0) + 1);
+    } else {
+      let currentNode = rootNode;
+      let currentPath = groupName;
+      const pathNodes = [rootNode];
+
+      precedingLevels.forEach((lvl) => {
+        const val = parseCategoryValues(patent[lvl.key], showOtherCategories)[0] || '其他';
+        currentPath = `${currentPath} >>> ${val}`;
+        if (!currentNode.childrenMap.has(val)) {
+          currentNode.childrenMap.set(val, {
+            name: val,
+            levelName: lvl.name,
+            count: 0,
+            pathKey: currentPath,
+            childrenMap: new Map(),
+            leafKeysSet: new Set()
+          });
+        }
+        currentNode = currentNode.childrenMap.get(val);
+        currentNode.count += 1;
+        pathNodes.push(currentNode);
+      });
+
+      const leafKey = currentPath;
+      leafCountMap.set(leafKey, (leafCountMap.get(leafKey) || 0) + 1);
+      pathNodes.forEach((n) => n.leafKeysSet.add(leafKey));
+    }
+  });
+
+  const finalizeTree = (node) => {
+    const children = Array.from(node.childrenMap.values())
+      .map(finalizeTree)
+      .sort((a, b) => b.count - a.count);
+    return {
+      name: node.name,
+      levelName: node.levelName,
+      count: node.count,
+      groupIndex: node.groupIndex,
+      color: node.color,
+      pathKey: node.pathKey,
+      leafKeys: Array.from(node.leafKeysSet),
+      children
+    };
+  };
+
+  const groups = Array.from(groupMap.values())
+    .map(finalizeTree)
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    totalCount: patentsArray.length,
+    groups,
+    primaryLevelName: groupLevelName,
+    primaryLevelKey: groupLevelKey,
+    precedingLevels,
+    leafCountMap,
+    allLeafKeys: Array.from(leafCountMap.keys())
+  };
+};
+
+/**
+ * 依選定的群組或展開子路徑 Leaf Keys 集合篩選專利清單
+ */
+export const filterPatentsByGroups = (
+  patentsArray,
+  levelHierarchy = [],
+  selectedLeafKeysSet,
+  showOtherCategories = true,
+  coloringLevelKey = null
+) => {
+  if (!Array.isArray(patentsArray) || patentsArray.length === 0) return [];
+  if (!selectedLeafKeysSet || selectedLeafKeysSet.size === 0) return [];
+  return patentsArray.filter((patent) => {
+    const leafKey = getPatentSelectionLeafKey(patent, levelHierarchy, coloringLevelKey, showOtherCategories);
+    return selectedLeafKeysSet.has(leafKey);
+  });
 };
 
 /**

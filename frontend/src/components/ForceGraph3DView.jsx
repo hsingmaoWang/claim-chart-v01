@@ -4,28 +4,46 @@ import * as THREE from 'three';
 import SpriteText from 'three-spritetext';
 import {
   Layers, Search, X, RotateCcw, Eye, EyeOff, Sparkles,
-  FileText, ArrowRight, Compass, Focus, Maximize, Minimize, Sun, Moon
+  FileText, ArrowRight, Compass, Focus, Maximize, Minimize, Sun, Moon,
+  Filter, CheckSquare, Square, AlertTriangle, ChevronRight, ChevronDown, Minus
 } from 'lucide-react';
-import { DndContext, closestCenter } from '@dnd-kit/core';
+import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, arrayMove, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { buildForceGraphData, applyGraphThemeColors } from '../utils/graphUtils';
+import {
+  buildForceGraphData,
+  applyGraphThemeColors,
+  summarizePatentGroups,
+  filterPatentsByGroups
+} from '../utils/graphUtils';
 
-const SortableHierarchyItem = ({ id, name, theme }) => {
+// 3D 圖譜節點數量分級門檻
+const LABEL_OFF_THRESHOLD = 400;      // > 400 節點：預設關閉常駐標題 (效能保護)
+const LOW_POLY_THRESHOLD = 600;       // > 600 節點：簡化球體細分數與非焦點光暈
+const GROUP_GATE_THRESHOLD = 800;     // > 800 節點：預設顯示群組勾選啟動畫面
+const RECOMMENDED_MAX_NODES = 800;
+
+const SortableHierarchyItem = ({ id, name, theme, isColoringTarget, onSelectColoring }) => {
   const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id });
   const isDark = theme === 'dark';
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
     padding: '0.5rem 0.85rem',
-    margin: '1rem 0',
-    background: isDark ? 'rgba(14, 165, 233, 0.22)' : '#2c98ceff',
-    color: '#f8fafc',
+    margin: '0.75rem 0',
+    background: isColoringTarget
+      ? (isDark ? 'linear-gradient(135deg, rgba(245, 158, 11, 0.9), rgba(217, 119, 6, 0.92))' : 'linear-gradient(135deg, #f59e0b, #d97706)')
+      : (isDark ? 'rgba(14, 165, 233, 0.22)' : '#2c98ceff'),
+    color: '#ffffff',
     borderRadius: '0.5rem',
-    cursor: 'grab',
+    cursor: 'pointer',
     userSelect: 'none',
-    boxShadow: '0 3px 8px rgba(0, 0, 0, 0.2)',
-    border: '1px solid rgba(56, 189, 248, 0.4)',
+    boxShadow: isColoringTarget
+      ? '0 4px 12px rgba(245, 158, 11, 0.35)'
+      : '0 3px 8px rgba(0, 0, 0, 0.2)',
+    border: isColoringTarget
+      ? '1.5px solid #fde68a'
+      : '1px solid rgba(56, 189, 248, 0.4)',
     fontWeight: '600',
     fontSize: '0.9rem',
     display: 'flex',
@@ -35,9 +53,30 @@ const SortableHierarchyItem = ({ id, name, theme }) => {
     position: 'relative'
   };
   return (
-    <div ref={setNodeRef} style={style} {...attributes} {...listeners}>
+    <div
+      ref={setNodeRef}
+      style={style}
+      {...attributes}
+      {...listeners}
+      onClick={() => onSelectColoring && onSelectColoring(id)}
+      title="點擊設為群組Node著色依據；拖曳可調整語意權重順序"
+    >
+      {isColoringTarget && (
+        <span style={{
+          position: 'absolute',
+          left: '0.55rem',
+          fontSize: '0.65rem',
+          fontWeight: '700',
+          padding: '1px 5px',
+          borderRadius: '999px',
+          background: 'rgba(255, 255, 255, 0.24)',
+          color: '#ffffff'
+        }}>
+          Node
+        </span>
+      )}
       <span>{name}</span>
-      <span style={{ position: 'absolute', right: '0.75rem', fontSize: '0.72rem', opacity: 0.6 }}>::</span>
+      <span style={{ position: 'absolute', right: '0.75rem', fontSize: '0.72rem', opacity: 0.65, cursor: 'grab' }}>::</span>
     </div>
   );
 };
@@ -187,15 +226,124 @@ const ForceGraph3DView = ({
     return [];
   }, [treeData]);
 
+  // 群組著色依據 (預設為 3D 圖譜階層順序第一層，使用者可點擊左側欄位變更)
+  const [coloringLevelKey, setColoringLevelKey] = useState(() => levelHierarchy?.[0]?.key || '應用領域');
+
+  // 當階層順序清單更換且不含當前鍵值時，回退第一層
+  const activeColoringLevelKey = useMemo(() => {
+    if (levelHierarchy && levelHierarchy.some(l => l.key === coloringLevelKey)) {
+      return coloringLevelKey;
+    }
+    return levelHierarchy?.[0]?.key || '應用領域';
+  }, [levelHierarchy, coloringLevelKey]);
+
+  // DnD 感測器：拖曳超過 6px 才啟動排序，避免干擾點擊切換著色依據
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 6 }
+    })
+  );
+
+  // 快速統計群組分佈 (O(N)，不依賴 theme，切換日/夜模式不重算；若非第一層著色則帶出前置階層樹狀筆數)
+  const baseGroupSummary = useMemo(() => {
+    return summarizePatentGroups(rawPatents, levelHierarchy, {
+      theme: isDarkRef.current ? 'dark' : 'light',
+      showOtherCategories,
+      coloringLevelKey: activeColoringLevelKey
+    });
+  }, [rawPatents, levelHierarchy, showOtherCategories, activeColoringLevelKey]);
+
+  const groupIndexMap = useMemo(() => {
+    return new Map(baseGroupSummary.groups.map(g => [g.name, g.groupIndex]));
+  }, [baseGroupSummary]);
+
+  const groupSummary = useMemo(() => {
+    const themed = applyGraphThemeColors({ nodes: [], links: [], groups: baseGroupSummary.groups }, theme);
+    return {
+      ...baseGroupSummary,
+      groups: themed.groups
+    };
+  }, [baseGroupSummary, theme]);
+
+  const isLargeDataset = rawPatents.length > GROUP_GATE_THRESHOLD;
+
+  // 群組勾選狀態：null 代表尚未確認篩選 (超過 800 節點時先呈現選擇畫面)；'ALL' 代表繪製全部；Set 代表指定 Leaf Keys
+  const [confirmedSelection, setConfirmedSelection] = useState(null);
+  const [draftSelectedGroups, setDraftSelectedGroups] = useState(() => new Set());
+  const [expandedGatePaths, setExpandedGatePaths] = useState(() => new Set());
+  const [isGroupGateOpen, setIsGroupGateOpen] = useState(false);
+
+  // 當資料集或著色依據異動時，初始化群組選擇與預設常駐標題狀態
+  useEffect(() => {
+    const preselected = new Set();
+    if (rawPatents.length > GROUP_GATE_THRESHOLD) {
+      let acc = 0;
+      for (const g of groupSummary.groups) {
+        if (acc === 0 || acc + g.count <= 500) {
+          (g.leafKeys || [g.pathKey]).forEach(k => preselected.add(k));
+          acc += g.count;
+        }
+      }
+      setConfirmedSelection(null);
+      setIsGroupGateOpen(true);
+    } else {
+      // <= 800 筆：預設全部預選，可直接繪製，亦可開啟「群組篩選」進行微調
+      (groupSummary.allLeafKeys || []).forEach(k => preselected.add(k));
+      setConfirmedSelection('ALL');
+      setIsGroupGateOpen(false);
+    }
+    setDraftSelectedGroups(preselected);
+    setExpandedGatePaths(new Set());
+    setSelectedNode(null);
+    setActiveGroupFilter(null);
+  }, [rawPatents, groupSummary.primaryLevelKey, showOtherCategories]);
+
+  // 實際送入 3D 圖譜計算的專利子集
+  const activePatentsForGraph = useMemo(() => {
+    if (isLargeDataset && confirmedSelection === null) {
+      return [];
+    }
+    if (confirmedSelection === 'ALL') {
+      return rawPatents;
+    }
+    if (confirmedSelection === null) {
+      return [];
+    }
+    return filterPatentsByGroups(
+      rawPatents,
+      levelHierarchy,
+      confirmedSelection,
+      showOtherCategories,
+      activeColoringLevelKey
+    );
+  }, [rawPatents, levelHierarchy, showOtherCategories, isLargeDataset, confirmedSelection, activeColoringLevelKey]);
+
+  const activeNodeCount = activePatentsForGraph.length;
+  const isPerfModeLabelsOff = activeNodeCount > LABEL_OFF_THRESHOLD;
+  const isLowPolyMode = activeNodeCount > LOW_POLY_THRESHOLD;
+
+  // 401 ~ 800 節點（或強制繪製 > 400）：預設自動關閉常駐標題以維持 60 FPS；<= 400 則預設開啟
+  useEffect(() => {
+    if (activeNodeCount > 0) {
+      setShowLabels(activeNodeCount <= LABEL_OFF_THRESHOLD);
+    }
+  }, [activeNodeCount]);
+
   // 建構基礎 3D 圖譜拓撲 (Nodes, Groups, Links) — 參考位址在日/夜切換時保持不變，不重跑 warmupTicks
   const baseGraphData = useMemo(() => {
-    return buildForceGraphData(rawPatents, levelHierarchy, {
+    if (activePatentsForGraph.length === 0) {
+      return { nodes: [], links: [], groups: [] };
+    }
+    // 沿用全體群組統計的固定 groupIndex，確保篩選部分群組後節點與左側圖例顏色與選擇畫面完全一致
+    return buildForceGraphData(activePatentsForGraph, levelHierarchy, {
       theme: isDarkRef.current ? 'dark' : 'light',
       showOtherCategories,
       minScorePct: 18,
-      maxLinksPerNode: 6
+      maxLinksPerNode: 6,
+      groupIndexMap,
+      coloringLevelKey: activeColoringLevelKey
     });
-  }, [rawPatents, levelHierarchy, showOtherCategories]);
+  }, [activePatentsForGraph, levelHierarchy, showOtherCategories, groupIndexMap, activeColoringLevelKey]);
 
   // 依主題快速套用群組與節點顏色 (僅更新 node.color 與圖例陣列，不改變 baseGraphData 參考位址)
   const themedGroups = useMemo(() => {
@@ -457,8 +605,10 @@ const ForceGraph3DView = ({
     }
   }, [onCaptureReady, captureImage]);
 
-  // 共用單位球體幾何 (所有節點共用單一 Geometry，僅以 scale 控制大小，大幅降低 WebGL 記憶體與建立時間)
-  const sharedSphereGeo = useMemo(() => new THREE.SphereGeometry(1, 14, 14), []);
+  // 共用單位球體幾何 (依節點量自動調整細分數：一般 14x14，> 600 節點降載為 10x10)
+  const sharedSphereGeoStandard = useMemo(() => new THREE.SphereGeometry(1, 14, 14), []);
+  const sharedSphereGeoLowPoly = useMemo(() => new THREE.SphereGeometry(1, 10, 10), []);
+  const sharedSphereGeo = isLowPolyMode ? sharedSphereGeoLowPoly : sharedSphereGeoStandard;
 
   // 日間模式節點霓虹光暈共用貼圖 (僅建立一次，透過 SpriteMaterial color 著色)
   const glowTexture = useMemo(() => {
@@ -572,8 +722,10 @@ const ForceGraph3DView = ({
       }
 
       if (glowSprite) {
-        glowSprite.visible = !isDark;
-        if (!isDark) {
+        // > 600 節點效能保護模式：日間光暈僅在焦點/選中/相關節點時顯示，降低 WebGL Overdraw
+        const showGlow = !isDark && (!isLowPolyMode || (hasFilter && (highlightNodes.has(node.id) || isSelected)));
+        glowSprite.visible = showGlow;
+        if (showGlow) {
           const glowSize = effectiveRadius * 3.8;
           glowSprite.scale.set(glowSize, glowSize, 1);
           if (glowSprite.material) {
@@ -600,7 +752,7 @@ const ForceGraph3DView = ({
         }
       }
     });
-  }, [graphData, themedGroups, activeFocusNode, activeGroupFilter, highlightNodes, selectedNode, isDark]);
+  }, [graphData, themedGroups, activeFocusNode, activeGroupFilter, highlightNodes, selectedNode, isDark, isLowPolyMode]);
 
   // 關聯度進度條顏色輔助
   const getScoreBarColor = (pct) => {
@@ -654,13 +806,20 @@ const ForceGraph3DView = ({
             <Layers size={16} color={isDark ? '#38bdf8' : '#0284c7'} /> 3D圖譜階層順序
           </h3>
           <p style={{ fontSize: '0.73rem', color: isDark ? '#94a3b8' : '#64748b', margin: '0 0 0.6rem 0', lineHeight: '1.4' }}>
-            第 1 層將作為群組著色依據；拖曳可調整語意權重順序。
+            點選項目可切換群組Node著色依據；拖曳可調整語意權重順序。
           </p>
 
-          <DndContext collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+          <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
             <SortableContext items={(levelHierarchy || []).map(l => l.id)} strategy={verticalListSortingStrategy}>
               {(levelHierarchy || []).map((lvl) => (
-                <SortableHierarchyItem key={lvl.id} id={lvl.id} name={lvl.name} theme={theme} />
+                <SortableHierarchyItem
+                  key={lvl.id}
+                  id={lvl.id}
+                  name={lvl.name}
+                  theme={theme}
+                  isColoringTarget={lvl.key === activeColoringLevelKey}
+                  onSelectColoring={() => setColoringLevelKey(lvl.key)}
+                />
               ))}
             </SortableContext>
           </DndContext>
@@ -949,6 +1108,30 @@ const ForceGraph3DView = ({
             {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
             <span>{isFullscreen ? '退出全螢幕' : '全螢幕'}</span>
           </button>
+
+          {/* 群組篩選按鈕 (常駐顯示，支援任何資料筆數與非第1層前置階層展開勾選) */}
+          <button
+            onClick={() => setIsGroupGateOpen(true)}
+            title="選擇或依前置階層展開勾選要繪製的群組範圍"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+              padding: '0.4rem 0.75rem',
+              borderRadius: '0.5rem',
+              border: `1px solid ${isDark ? 'rgba(251, 191, 36, 0.5)' : '#f59e0b'}`,
+              background: isDark ? 'rgba(245, 158, 11, 0.16)' : 'rgba(254, 243, 199, 0.92)',
+              color: isDark ? '#fbbf24' : '#b45309',
+              fontSize: '0.8rem',
+              fontWeight: '600',
+              cursor: 'pointer',
+              backdropFilter: 'blur(8px)',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
+            }}
+          >
+            <Filter size={14} />
+            <span>群組篩選 ({confirmedSelection === 'ALL' ? '全部' : `${activeNodeCount}筆`})</span>
+          </button>
         </div>
 
         {/* 全螢幕狀態下：右上角顯示日／夜間模式切換按鈕 */}
@@ -1029,8 +1212,397 @@ const ForceGraph3DView = ({
             pointerEvents: 'none'
           }}
         >
-          <span>節點：{graphData.nodes.length} 件次專利 ｜ 語意連線：{graphData.links.length} 條 ｜ 左鍵旋轉・滾輪縮放・右鍵平移・點擊節點聚焦&展開分析</span>
+          <span>
+            節點：{graphData.nodes.length} 件次專利 ｜ 語意連線：{graphData.links.length} 條
+            {isPerfModeLabelsOff ? ' ｜ 已啟用效能保護模式' : ''}
+            {' ｜ '}左鍵旋轉・滾輪縮放・右鍵平移・點擊節點聚焦&展開分析
+          </span>
         </div>
+
+        {/* > 800 節點：大數據量群組勾選啟動畫面 */}
+        {isGroupGateOpen && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 22,
+              background: isDark ? 'rgba(5, 8, 22, 0.88)' : 'rgba(241, 245, 249, 0.9)',
+              backdropFilter: 'blur(10px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1.5rem'
+            }}
+          >
+            <div
+              style={{
+                width: '100%',
+                maxWidth: '580px',
+                maxHeight: '90%',
+                background: isDark ? '#0f172a' : '#ffffff',
+                border: `1px solid ${isDark ? 'rgba(56, 189, 248, 0.35)' : '#cbd5e1'}`,
+                borderRadius: '1rem',
+                boxShadow: '0 20px 50px rgba(0, 0, 0, 0.3)',
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden'
+              }}
+            >
+              {/* Header */}
+              <div
+                style={{
+                  padding: '1.1rem 1.35rem',
+                  borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0'}`,
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  justifyContent: 'space-between',
+                  gap: '0.75rem',
+                  background: isDark ? 'rgba(30, 41, 59, 0.6)' : '#f8fafc'
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: isDark ? '#fbbf24' : '#d97706', fontWeight: '700', fontSize: '1rem' }}>
+                    {isLargeDataset ? <AlertTriangle size={18} /> : <Filter size={18} color={isDark ? '#38bdf8' : '#0284c7'} />}
+                    <span>
+                      {isLargeDataset
+                        ? `資料量較大 (${groupSummary.totalCount} 筆)：請選擇要繪製的群組`
+                        : `群組篩選 (${groupSummary.totalCount} 筆)：依「${groupSummary.primaryLevelName}」著色分群`}
+                    </span>
+                  </div>
+                  <p style={{ margin: '0.35rem 0 0 0', fontSize: '0.8rem', color: isDark ? '#94a3b8' : '#475569', lineHeight: '1.5' }}>
+                    {groupSummary.precedingLevels && groupSummary.precedingLevels.length > 0
+                      ? `目前著色依據為「${groupSummary.primaryLevelName}」，可點擊各群組展開前置階層（${groupSummary.precedingLevels.map(l => l.name).join(' → ')}）細分勾選；建議單次不超過 ${RECOMMENDED_MAX_NODES} 筆。`
+                      : `為避免節點過多造成 WebGL 畫面卡頓，建議單次選取不超過 ${RECOMMENDED_MAX_NODES} 筆（以「${groupSummary.primaryLevelName}」分群）。`}
+                  </p>
+                </div>
+                {confirmedSelection !== null && (
+                  <button
+                    onClick={() => setIsGroupGateOpen(false)}
+                    title="返回目前圖譜"
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: isDark ? '#94a3b8' : '#64748b',
+                      cursor: 'pointer',
+                      padding: '0.2rem'
+                    }}
+                  >
+                    <X size={18} />
+                  </button>
+                )}
+              </div>
+
+              {/* Quick actions */}
+              {(() => {
+                let draftCount = 0;
+                draftSelectedGroups.forEach((k) => {
+                  draftCount += (groupSummary.leafCountMap?.get(k) || 0);
+                });
+                const overRecommended = draftCount > RECOMMENDED_MAX_NODES;
+
+                const toggleTreeKeys = (leafKeys, shouldSelect) => {
+                  setDraftSelectedGroups((prev) => {
+                    const next = new Set(prev);
+                    leafKeys.forEach((k) => {
+                      if (shouldSelect) next.add(k);
+                      else next.delete(k);
+                    });
+                    return next;
+                  });
+                };
+
+                const toggleExpandPath = (pathKey) => {
+                  setExpandedGatePaths((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(pathKey)) next.delete(pathKey);
+                    else next.add(pathKey);
+                    return next;
+                  });
+                };
+
+                const renderGroupNode = (node, depth = 0, parentColor = null) => {
+                  const nodeColor = node.color || parentColor || '#0ea5e9';
+                  const leafKeys = node.leafKeys || [node.pathKey];
+                  const selectedLeafCount = leafKeys.filter(k => draftSelectedGroups.has(k)).length;
+                  const isAllChecked = leafKeys.length > 0 && selectedLeafCount === leafKeys.length;
+                  const isPartial = selectedLeafCount > 0 && selectedLeafCount < leafKeys.length;
+                  const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+                  const isExpanded = expandedGatePaths.has(node.pathKey);
+
+                  return (
+                    <div key={node.pathKey} style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: depth === 0 ? '0.55rem 0.75rem' : '0.42rem 0.65rem',
+                          marginLeft: `${depth * 20}px`,
+                          borderRadius: '0.5rem',
+                          border: `1px solid ${(isAllChecked || isPartial) ? nodeColor : (isDark ? 'rgba(255,255,255,0.08)' : '#e2e8f0')}`,
+                          background: (isAllChecked || isPartial)
+                            ? (isDark ? 'rgba(56, 189, 248, 0.1)' : 'rgba(14, 165, 233, 0.06)')
+                            : (isDark ? 'rgba(30, 41, 59, 0.45)' : '#f8fafc'),
+                          color: isDark ? '#f1f5f9' : '#0f172a',
+                          gap: '0.5rem'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0, flex: 1 }}>
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleExpandPath(node.pathKey)}
+                              title={isExpanded ? '收合前置階層' : '展開前置階層細分筆數'}
+                              style={{
+                                background: 'transparent',
+                                border: 'none',
+                                color: isDark ? '#94a3b8' : '#64748b',
+                                cursor: 'pointer',
+                                padding: '2px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                flexShrink: 0
+                              }}
+                            >
+                              {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                            </button>
+                          ) : (
+                            depth > 0 && <span style={{ width: '20px', flexShrink: 0 }} />
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => toggleTreeKeys(leafKeys, !isAllChecked)}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              padding: 0,
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.5rem',
+                              color: 'inherit',
+                              minWidth: 0,
+                              flex: 1,
+                              textAlign: 'left'
+                            }}
+                          >
+                            {isAllChecked ? (
+                              <CheckSquare size={16} color={nodeColor} style={{ flexShrink: 0 }} />
+                            ) : isPartial ? (
+                              <span style={{
+                                width: '16px',
+                                height: '16px',
+                                borderRadius: '3px',
+                                background: nodeColor,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0
+                              }}>
+                                <Minus size={12} color="#ffffff" />
+                              </span>
+                            ) : (
+                              <Square size={16} color={isDark ? '#64748b' : '#94a3b8'} style={{ flexShrink: 0 }} />
+                            )}
+
+                            {depth === 0 && (
+                              <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: nodeColor, flexShrink: 0 }} />
+                            )}
+
+                            <span style={{
+                              fontSize: depth === 0 ? '0.85rem' : '0.8rem',
+                              fontWeight: depth === 0 ? '600' : '500',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}>
+                              {depth > 0 && node.levelName ? `[${node.levelName}] ` : ''}{node.name}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+                          {hasChildren && (
+                            <button
+                              type="button"
+                              onClick={() => toggleExpandPath(node.pathKey)}
+                              style={{
+                                background: isDark ? 'rgba(56, 189, 248, 0.14)' : '#e0f2fe',
+                                border: 'none',
+                                color: isDark ? '#38bdf8' : '#0369a1',
+                                borderRadius: '4px',
+                                padding: '2px 6px',
+                                fontSize: '0.7rem',
+                                fontWeight: '600',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              {isExpanded ? '收合' : `展開 (${node.children.length})`}
+                            </button>
+                          )}
+                          <span style={{ fontSize: '0.8rem', fontWeight: '700', color: isDark ? '#94a3b8' : '#64748b' }}>
+                            {node.count} 筆
+                          </span>
+                        </div>
+                      </div>
+
+                      {hasChildren && isExpanded && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.32rem' }}>
+                          {node.children.map(child => renderGroupNode(child, depth + 1, nodeColor))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                };
+
+                return (
+                  <>
+                    <div
+                      style={{
+                        padding: '0.75rem 1.35rem',
+                        borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.06)' : '#f1f5f9'}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '0.5rem'
+                      }}
+                    >
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <button
+                          onClick={() => {
+                            const next = new Set();
+                            let acc = 0;
+                            for (const g of groupSummary.groups) {
+                              if (acc === 0 || acc + g.count <= 500) {
+                                (g.leafKeys || [g.pathKey]).forEach(k => next.add(k));
+                                acc += g.count;
+                              }
+                            }
+                            setDraftSelectedGroups(next);
+                          }}
+                          style={{
+                            padding: '0.3rem 0.65rem',
+                            borderRadius: '0.4rem',
+                            border: `1px solid ${isDark ? 'rgba(56,189,248,0.35)' : '#bae6fd'}`,
+                            background: isDark ? 'rgba(14,165,233,0.15)' : '#e0f2fe',
+                            color: isDark ? '#38bdf8' : '#0369a1',
+                            fontSize: '0.75rem',
+                            fontWeight: '600',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          預選前幾大群組 (≤500)
+                        </button>
+                        <button
+                          onClick={() => setDraftSelectedGroups(new Set(groupSummary.allLeafKeys || []))}
+                          style={{
+                            padding: '0.3rem 0.65rem',
+                            borderRadius: '0.4rem',
+                            border: `1px solid ${isDark ? 'rgba(255,255,255,0.15)' : '#cbd5e1'}`,
+                            background: 'transparent',
+                            color: isDark ? '#cbd5e1' : '#334155',
+                            fontSize: '0.75rem',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          全選
+                        </button>
+                        <button
+                          onClick={() => setDraftSelectedGroups(new Set())}
+                          style={{
+                            padding: '0.3rem 0.65rem',
+                            borderRadius: '0.4rem',
+                            border: `1px solid ${isDark ? 'rgba(255,255,255,0.15)' : '#cbd5e1'}`,
+                            background: 'transparent',
+                            color: isDark ? '#cbd5e1' : '#334155',
+                            fontSize: '0.75rem',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          清除
+                        </button>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: '0.8rem',
+                          fontWeight: '700',
+                          color: overRecommended ? '#f59e0b' : (isDark ? '#34d399' : '#059669')
+                        }}
+                      >
+                        已選取：{draftCount} / {groupSummary.totalCount} 筆
+                      </span>
+                    </div>
+
+                    {/* Group Checkbox Tree List */}
+                    <div style={{ flex: 1, overflowY: 'auto', padding: '0.85rem 1.35rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                      {groupSummary.groups.map((grp) => renderGroupNode(grp, 0, grp.color))}
+                    </div>
+
+                    {/* Footer Buttons */}
+                    <div
+                      style={{
+                        padding: '0.9rem 1.35rem',
+                        borderTop: `1px solid ${isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0'}`,
+                        background: isDark ? 'rgba(30, 41, 59, 0.5)' : '#f8fafc',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '0.6rem'
+                      }}
+                    >
+                      <button
+                        onClick={() => {
+                          setConfirmedSelection('ALL');
+                          setIsGroupGateOpen(false);
+                          setSelectedNode(null);
+                          setActiveGroupFilter(null);
+                        }}
+                        style={{
+                          padding: '0.5rem 0.9rem',
+                          borderRadius: '0.5rem',
+                          border: `1px solid ${isDark ? 'rgba(245, 158, 11, 0.45)' : '#f59e0b'}`,
+                          background: 'transparent',
+                          color: isDark ? '#fbbf24' : '#b45309',
+                          fontSize: '0.8rem',
+                          fontWeight: '600',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        強制繪製全部（效能保護模式）
+                      </button>
+
+                      <button
+                        disabled={draftCount === 0}
+                        onClick={() => {
+                          setConfirmedSelection(new Set(draftSelectedGroups));
+                          setIsGroupGateOpen(false);
+                          setSelectedNode(null);
+                          setActiveGroupFilter(null);
+                        }}
+                        style={{
+                          padding: '0.55rem 1.25rem',
+                          borderRadius: '0.5rem',
+                          border: 'none',
+                          background: draftCount === 0 ? '#64748b' : '#0ea5e9',
+                          color: '#ffffff',
+                          fontSize: '0.85rem',
+                          fontWeight: '700',
+                          cursor: draftCount === 0 ? 'not-allowed' : 'pointer',
+                          boxShadow: draftCount === 0 ? 'none' : '0 4px 12px rgba(14, 165, 233, 0.35)'
+                        }}
+                      >
+                        產生 3D 圖譜 ({draftCount} 筆)
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        )}
 
         {/* 3D Force Graph 畫布 (絕對定位隔離尺寸，避免 WebGL Canvas 反向撐住 Flex 容器) */}
         <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
