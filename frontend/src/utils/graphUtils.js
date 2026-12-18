@@ -22,19 +22,20 @@ const DARK_GROUP_PALETTE = [
   '#f72585'  // Hyper Pink
 ];
 
+// 日間模式群組色盤 (亮度調整於原深色系與夜間霓虹色系之間，兼具高辨識度與明亮霓虹感)
 const LIGHT_GROUP_PALETTE = [
-  '#0284c7', // Deep Sky
-  '#7c3aed', // Deep Violet
-  '#059669', // Deep Emerald
-  '#d97706', // Deep Amber
-  '#db2777', // Deep Pink
-  '#ea580c', // Deep Orange
-  '#0d9488', // Deep Teal
-  '#2563eb', // Royal Blue
-  '#9333ea', // Deep Purple
-  '#dc2626', // Crimson
-  '#65a30d', // Olive Green
-  '#c026d3'  // Deep Fuchsia
+  '#00bae8', // Bright Sky Cyan (between #0284c7 & #00f5ff)
+  '#9b5de5', // Bright Violet (between #7c3aed & #b537f2)
+  '#10d478', // Bright Emerald (between #059669 & #39ff14)
+  '#f5ae00', // Bright Golden Amber (between #d97706 & #ffe600)
+  '#f43f8e', // Bright Magenta Pink (between #db2777 & #ff2a85)
+  '#ff6d1a', // Bright Neon Orange (between #ea580c & #ff6b00)
+  '#14d49e', // Bright Mint Teal (between #0d9488 & #00ffa3)
+  '#3b82f6', // Bright Plasma Blue (between #2563eb & #2979ff)
+  '#b44cf2', // Bright Electric Purple (between #9333ea & #b537f2)
+  '#f43f5e', // Bright Coral Red (between #dc2626 & #ff4d6d)
+  '#9be014', // Bright Lime Green (between #65a30d & #c8ff00)
+  '#e838b5'  // Bright Fuchsia Pink (between #c026d3 & #f72585)
 ];
 
 const TITLE_CANDIDATES = [
@@ -183,26 +184,31 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
     const fullTitle = rawTitle || aiBrief || pubNo;
     const summaryText = rawAbstract || aiBrief || techMeans || '暫無摘要內容';
 
-    // 依左側階層順序收集分類特徵
+    // 依左側階層順序收集分類特徵 (預先過濾 '其他' 並建立 Set 供加速比對)
     const hierarchyTags = [];
     const tagSetByLevel = new Map();
+    const cleanTagSetByLevel = new Map();
 
     levelHierarchy.forEach((lvl) => {
       const vals = parseCategoryValues(patent[lvl.key], showOtherCategories);
       tagSetByLevel.set(lvl.key, vals);
+      const cleanSet = new Set();
       vals.forEach((v) => {
         if (v && v !== '其他') {
           hierarchyTags.push({ levelKey: lvl.key, levelName: lvl.name, value: v });
+          cleanSet.add(v);
         }
       });
+      cleanTagSetByLevel.set(lvl.key, cleanSet);
     });
 
     const primaryVals = tagSetByLevel.get(primaryLevelKey) || ['其他'];
     const groupName = primaryVals[0] || '其他';
 
     if (!groupSet.has(groupName)) {
-      const color = palette[groupSet.size % palette.length];
-      groupSet.set(groupName, { name: groupName, count: 0, color });
+      const groupIndex = groupSet.size;
+      const color = palette[groupIndex % palette.length];
+      groupSet.set(groupName, { name: groupName, count: 0, color, groupIndex });
     }
     const groupMeta = groupSet.get(groupName);
     groupMeta.count += 1;
@@ -242,17 +248,31 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
       assignee,
       date: dateVal,
       group: groupName,
+      groupIndex: groupMeta.groupIndex,
       color: groupMeta.color,
       hierarchyTags,
       tagSetByLevel,
+      cleanTagSetByLevel,
       val: 4, // 基礎節點尺寸，後續依連線數調整
       degree: 0
     });
   });
 
-  // 3. 計算每個文件的正規化 TF-IDF 向量
+  // 3. 計算每個文件的正規化 TF-IDF 向量，並建立倒排索引以跳過無關配對
   const numDocs = nodes.length;
-  const tfidfVectors = docTokenMaps.map((tfMap) => {
+  const maxTermDf = Math.max(2, Math.floor(numDocs * 0.45));
+  const postings = new Map(); // key -> Array<docIdx>
+
+  const addPosting = (key, docIdx) => {
+    let list = postings.get(key);
+    if (!list) {
+      list = [];
+      postings.set(key, list);
+    }
+    list.push(docIdx);
+  };
+
+  const tfidfVectors = docTokenMaps.map((tfMap, docIdx) => {
     const vec = new Map();
     let normSq = 0;
     tfMap.forEach((tf, term) => {
@@ -261,11 +281,22 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
       const weight = tf * idf;
       vec.set(term, weight);
       normSq += weight * weight;
+      if (df <= maxTermDf) {
+        addPosting(`t:${term}`, docIdx);
+      }
     });
     return { vec, norm: Math.sqrt(normSq) || 1 };
   });
 
-  // 4. 計算兩兩專利間的語意關聯強度 (分類維度權重 60% + 文本語意 TF-IDF 40%)
+  nodes.forEach((node, docIdx) => {
+    node.cleanTagSetByLevel.forEach((cleanSet, lvlKey) => {
+      cleanSet.forEach((val) => {
+        addPosting(`g:${lvlKey}:${val}`, docIdx);
+      });
+    });
+  });
+
+  // 4. 透過倒排索引找出候選配對，計算語意關聯強度 (分類維度權重 60% + 文本語意 TF-IDF 40%)
   const levelWeights = new Map();
   const totalLevels = Math.max(levelHierarchy.length, 1);
   levelHierarchy.forEach((lvl, i) => {
@@ -275,10 +306,26 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
   const totalLevelWeightSum = Array.from(levelWeights.values()).reduce((a, b) => a + b, 0) || 1;
 
   const candidateLinksByNode = Array.from({ length: numDocs }, () => []);
+  const candidateNeighbors = Array.from({ length: numDocs }, () => new Set());
+
+  postings.forEach((docList) => {
+    if (docList.length < 2) return;
+    for (let a = 0; a < docList.length; a++) {
+      const i = docList[a];
+      for (let b = a + 1; b < docList.length; b++) {
+        const j = docList[b];
+        if (i < j) candidateNeighbors[i].add(j);
+        else if (j < i) candidateNeighbors[j].add(i);
+      }
+    }
+  });
 
   for (let i = 0; i < numDocs; i++) {
-    for (let j = i + 1; j < numDocs; j++) {
-      const nodeA = nodes[i];
+    const nodeA = nodes[i];
+    const vecA = tfidfVectors[i];
+    const neighbors = candidateNeighbors[i];
+
+    neighbors.forEach((j) => {
       const nodeB = nodes[j];
 
       // (A) 分類階層標籤加權相似度
@@ -286,12 +333,10 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
       const sharedTopics = [];
 
       levelHierarchy.forEach((lvl) => {
-        const valsA = nodeA.tagSetByLevel.get(lvl.key) || [];
-        const valsB = nodeB.tagSetByLevel.get(lvl.key) || [];
-        const setA = new Set(valsA.filter(v => v !== '其他'));
-        const setB = new Set(valsB.filter(v => v !== '其他'));
+        const setA = nodeA.cleanTagSetByLevel.get(lvl.key);
+        const setB = nodeB.cleanTagSetByLevel.get(lvl.key);
 
-        if (setA.size > 0 && setB.size > 0) {
+        if (setA && setB && setA.size > 0 && setB.size > 0) {
           let intersection = 0;
           setA.forEach((v) => {
             if (setB.has(v)) {
@@ -300,7 +345,7 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
             }
           });
           if (intersection > 0) {
-            const union = new Set([...setA, ...setB]).size;
+            const union = setA.size + setB.size - intersection;
             const jaccard = intersection / union;
             taxonomyScore += jaccard * (levelWeights.get(lvl.key) || 1);
           }
@@ -309,7 +354,6 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
       const normTaxonomyScore = taxonomyScore / totalLevelWeightSum;
 
       // (B) 文本語意 TF-IDF 餘弦相似度
-      const vecA = tfidfVectors[i];
       const vecB = tfidfVectors[j];
       let dot = 0;
       const smaller = vecA.vec.size <= vecB.vec.size ? vecA.vec : vecB.vec;
@@ -335,7 +379,7 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
         candidateLinksByNode[i].push({ idx: j, link: linkObj });
         candidateLinksByNode[j].push({ idx: i, link: linkObj });
       }
-    }
+    });
   }
 
   // 5. 每個節點僅保留前 maxLinksPerNode 條最強關聯連線（同時保留雙向去重），確保圖譜清晰不雜亂
@@ -371,6 +415,27 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
     nodes,
     links,
     groups: Array.from(groupSet.values())
+  };
+};
+
+/**
+ * 依主題快速套用群組與節點顏色 (不重算 TF-IDF 語意網路，保持 3D 物理座標不重置)
+ */
+export const applyGraphThemeColors = (graphData, theme = 'dark') => {
+  if (!graphData || !graphData.nodes) return graphData;
+  const palette = theme === 'dark' ? DARK_GROUP_PALETTE : LIGHT_GROUP_PALETTE;
+  const groups = (graphData.groups || []).map((g, idx) => ({
+    ...g,
+    color: palette[(g.groupIndex ?? idx) % palette.length]
+  }));
+  const groupColorMap = new Map(groups.map(g => [g.name, g.color]));
+  graphData.nodes.forEach((n) => {
+    n.color = groupColorMap.get(n.group) || palette[0];
+  });
+  return {
+    nodes: graphData.nodes,
+    links: graphData.links,
+    groups
   };
 };
 

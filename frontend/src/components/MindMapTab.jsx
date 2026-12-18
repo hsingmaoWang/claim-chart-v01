@@ -9,7 +9,8 @@ import { Upload, Plus, Trash2, RotateCcw, ArrowLeft, Check, Sparkles, Search, La
 
 const HeatmapView = lazy(() => import('./HeatmapView'));
 const SunburstView = lazy(() => import('./SunburstView'));
-const ForceGraph3DView = lazy(() => import('./ForceGraph3DView'));
+const preloadForceGraph3D = () => import('./ForceGraph3DView');
+const ForceGraph3DView = lazy(preloadForceGraph3D);
 const LifeCycleChart = lazy(() => import('./LifeCycleChart'));
 const PatentTrendChart = lazy(() => import('./PatentTrendChart'));
 const IpcCirclePackingChart = lazy(() => import('./IpcCirclePackingChart'));
@@ -28,7 +29,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
   const [treeData, setTreeData] = useState(null);
   const [loaderMessage, setLoaderMessage] = useState('AI is analyzing and modeling patent taxonomy tree (Stage 1)...');
 
-  // 最先進入繪圖頁面時，自動將繪圖容器捲動至視窗上下置中位置
+  // 最先進入繪圖頁面時，自動將繪圖容器捲動至視窗上下置中位置，並於瀏覽器閒置時預載 3D 圖譜模組
   useEffect(() => {
     if (prevAppStateRef.current !== 'tree' && appState === 'tree' && treeData) {
       const timer = setTimeout(() => {
@@ -36,8 +37,25 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
           chartContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
       }, 100);
+
+      let idleId = null;
+      let fallbackTimer = null;
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(() => preloadForceGraph3D(), { timeout: 2500 });
+      } else {
+        fallbackTimer = setTimeout(() => preloadForceGraph3D(), 800);
+      }
+
       prevAppStateRef.current = appState;
-      return () => clearTimeout(timer);
+      return () => {
+        clearTimeout(timer);
+        if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+          window.cancelIdleCallback(idleId);
+        }
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+        }
+      };
     }
     prevAppStateRef.current = appState;
   }, [appState, treeData]);
@@ -1314,7 +1332,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
           <div className="glass-panel" style={{
             padding: '3.5rem 2rem', borderRadius: '1.5rem',
             border: '2px solid rgba(154, 156, 157, 0.4)',
-            background: 'rgba(204, 217, 217, 0.97)',
+            background: 'rgba(218, 243, 239, 0.97)',
             maxWidth: '480px', width: '90%',
             textAlign: 'center', boxShadow: '0 20px 60px rgba(0,0,0,0.5)'
           }}>
@@ -1852,6 +1870,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
                       🍩 旭日圖
                     </button>
                     <button
+                      onMouseEnter={preloadForceGraph3D}
                       onClick={() => setHierarchyType('3d-graph')}
                       style={{
                         padding: '0.4rem 0.95rem',

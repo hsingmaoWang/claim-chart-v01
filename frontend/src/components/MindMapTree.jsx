@@ -14,8 +14,8 @@ const SortableItem = ({ id, name }) => {
     const style = {
         transform: CSS.Transform.toString(transform),
         transition,
-        padding: '0.5rem 1rem',
-        margin: '0.25rem 0',
+        padding: '0.5rem 0.85rem',
+        margin: '0.2rem 0',
         background: 'rgba(6, 182, 212, 0.8)',
         color: 'white',
         borderRadius: '0.5rem',
@@ -23,6 +23,7 @@ const SortableItem = ({ id, name }) => {
         userSelect: 'none',
         boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.5)',
         border: '1px solid rgba(103, 232, 249, 0.5)',
+        fontSize: '0.9rem',
         textAlign: 'center',
         display: 'flex',
         alignItems: 'center',

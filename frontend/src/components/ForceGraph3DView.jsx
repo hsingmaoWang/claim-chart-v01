@@ -9,7 +9,7 @@ import {
 import { DndContext, closestCenter } from '@dnd-kit/core';
 import { SortableContext, arrayMove, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { buildForceGraphData } from '../utils/graphUtils';
+import { buildForceGraphData, applyGraphThemeColors } from '../utils/graphUtils';
 
 const SortableHierarchyItem = ({ id, name, theme }) => {
   const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id });
@@ -17,8 +17,8 @@ const SortableHierarchyItem = ({ id, name, theme }) => {
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    padding: '0.5rem 0.8rem',
-    margin: '0.28rem 0',
+    padding: '0.5rem 0.85rem',
+    margin: '1rem 0',
     background: isDark ? 'rgba(14, 165, 233, 0.22)' : '#2c98ceff',
     color: '#f8fafc',
     borderRadius: '0.5rem',
@@ -27,7 +27,7 @@ const SortableHierarchyItem = ({ id, name, theme }) => {
     boxShadow: '0 3px 8px rgba(0, 0, 0, 0.2)',
     border: '1px solid rgba(56, 189, 248, 0.4)',
     fontWeight: '600',
-    fontSize: '0.84rem',
+    fontSize: '0.9rem',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -54,6 +54,8 @@ const ForceGraph3DView = ({
   setTheme
 }) => {
   const isDark = theme === 'dark';
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
   const containerRef = useRef(null);
   const canvasWrapperRef = useRef(null);
   const fgRef = useRef(null);
@@ -185,15 +187,22 @@ const ForceGraph3DView = ({
     return [];
   }, [treeData]);
 
-  // 建構 3D 圖譜資料 (Nodes, Groups, Links)
-  const graphData = useMemo(() => {
+  // 建構基礎 3D 圖譜拓撲 (Nodes, Groups, Links) — 參考位址在日/夜切換時保持不變，不重跑 warmupTicks
+  const baseGraphData = useMemo(() => {
     return buildForceGraphData(rawPatents, levelHierarchy, {
-      theme,
+      theme: isDarkRef.current ? 'dark' : 'light',
       showOtherCategories,
       minScorePct: 18,
       maxLinksPerNode: 6
     });
-  }, [rawPatents, levelHierarchy, theme, showOtherCategories]);
+  }, [rawPatents, levelHierarchy, showOtherCategories]);
+
+  // 依主題快速套用群組與節點顏色 (僅更新 node.color 與圖例陣列，不改變 baseGraphData 參考位址)
+  const themedGroups = useMemo(() => {
+    return applyGraphThemeColors(baseGraphData, theme).groups;
+  }, [baseGraphData, theme]);
+
+  const graphData = baseGraphData;
 
   // 依關鍵字與群組篩選計算搜尋結果
   const matchedSearchNodes = useMemo(() => {
@@ -448,6 +457,9 @@ const ForceGraph3DView = ({
     }
   }, [onCaptureReady, captureImage]);
 
+  // 共用單位球體幾何 (所有節點共用單一 Geometry，僅以 scale 控制大小，大幅降低 WebGL 記憶體與建立時間)
+  const sharedSphereGeo = useMemo(() => new THREE.SphereGeometry(1, 14, 14), []);
+
   // 日間模式節點霓虹光暈共用貼圖 (僅建立一次，透過 SpriteMaterial color 著色)
   const glowTexture = useMemo(() => {
     const size = 128;
@@ -468,67 +480,127 @@ const ForceGraph3DView = ({
     return tex;
   }, []);
 
-  // 節點 3D 物件渲染：球體 + 日間霓虹光暈 + 懸浮專利標題 (SpriteText)
+  // 節點 3D 物件渲染：僅在資料或標籤開關變更時建立，不依賴 isDark 或 hoverNode，避免切換主題或懸停時整張圖重建
   const nodeThreeObject = useCallback((node) => {
+    const darkNow = isDarkRef.current;
     const group = new THREE.Group();
-    const isDimmed = (activeFocusNode || activeGroupFilter) && !highlightNodes.has(node.id);
-    const isSelected = selectedNode && selectedNode.id === node.id;
-
-    const radius = Math.max(3.2, Math.sqrt(node.val || 4) * 1.65);
-    const effectiveRadius = isSelected ? radius * 1.28 : radius;
-    const geometry = new THREE.SphereGeometry(effectiveRadius, 18, 18);
-    const nodeHex = node.color || (isDark ? '#00f5ff' : '#0284c7');
+    const baseRadius = Math.max(3.2, Math.sqrt(node.val || 4) * 1.65);
+    const nodeHex = node.color || (darkNow ? '#00f5ff' : '#0284c7');
     const baseColor = new THREE.Color(nodeHex);
     const brighterNeonColor = baseColor.clone().lerp(new THREE.Color('#ffffff'), 0.28);
 
     const material = new THREE.MeshLambertMaterial({
       color: nodeHex,
       transparent: true,
-      opacity: isDimmed ? 0.16 : 0.96,
-      emissive: isDark
-        ? baseColor
-        : brighterNeonColor,
-      emissiveIntensity: isDark
-        ? (isSelected ? 0.8 : (isDimmed ? 0.06 : 0.42))
-        : (isSelected ? 0.55 : (isDimmed ? 0.04 : 0.28))
+      opacity: 0.96,
+      emissive: darkNow ? baseColor : brighterNeonColor,
+      emissiveIntensity: darkNow ? 0.42 : 0.28
     });
-    const sphere = new THREE.Mesh(geometry, material);
+    const sphere = new THREE.Mesh(sharedSphereGeo, material);
+    sphere.scale.setScalar(baseRadius);
     group.add(sphere);
 
-    // 日間模式下為節點加上較原色稍亮的霓虹外光暈 (Neon Glow)
-    if (!isDark) {
-      const glowMat = new THREE.SpriteMaterial({
-        map: glowTexture,
-        color: brighterNeonColor,
-        transparent: true,
-        opacity: isDimmed ? 0.08 : (isSelected ? 0.92 : 0.65),
-        depthWrite: false
-      });
-      const glowSprite = new THREE.Sprite(glowMat);
-      const glowSize = effectiveRadius * 3.8;
-      glowSprite.scale.set(glowSize, glowSize, 1);
-      group.add(glowSprite);
+    // 預先建立霓虹外光暈 (夜間先隱藏、日間顯示，切換主題無須重建 Sprite)
+    const glowMat = new THREE.SpriteMaterial({
+      map: glowTexture,
+      color: brighterNeonColor,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false
+    });
+    const glowSprite = new THREE.Sprite(glowMat);
+    const glowSize = baseRadius * 3.8;
+    glowSprite.scale.set(glowSize, glowSize, 1);
+    glowSprite.visible = !darkNow;
+    group.add(glowSprite);
+
+    let labelSprite = null;
+    if (showLabels) {
+      labelSprite = new SpriteText(node.floatingLabel || node.pubNo);
+      labelSprite.fontSize = 48; // 降低單張 Canvas 貼圖解析度以大幅加速首次建立與 GPU 上傳
+      labelSprite.color = darkNow ? '#f8fafc' : '#0f172a';
+      labelSprite.textHeight = 2.9;
+      labelSprite.fontFace = 'Inter, "Microsoft JhengHei", system-ui, sans-serif';
+      labelSprite.fontWeight = '500';
+      labelSprite.backgroundColor = darkNow
+        ? 'rgba(15, 23, 42, 0.72)'
+        : 'rgba(180, 236, 242, 0.72)';
+      labelSprite.padding = 1.4;
+      labelSprite.borderRadius = 2;
+      labelSprite.position.set(0, baseRadius + 4.2, 0);
+      group.add(labelSprite);
     }
 
-    if (showLabels && (!isDimmed || isSelected)) {
-      const sprite = new SpriteText(node.floatingLabel || node.pubNo);
-      sprite.color = isDark
-        ? (isSelected ? '#ffe600' : '#f8fafc')
-        : (isSelected ? '#0369a1' : '#0f172a');
-      sprite.textHeight = isSelected ? 3.8 : 2.9;
-      sprite.fontFace = 'Inter, "Microsoft JhengHei", system-ui, sans-serif';
-      sprite.fontWeight = isSelected ? '700' : '500';
-      sprite.backgroundColor = isDark
-        ? 'rgba(15, 23, 42, 0.72)'
-        : 'rgba(255, 255, 255, 0.84)';
-      sprite.padding = 1.4;
-      sprite.borderRadius = 2;
-      sprite.position.set(0, radius + 4.2, 0);
-      group.add(sprite);
-    }
+    group.userData = {
+      sphere,
+      glowSprite,
+      labelSprite,
+      baseRadius,
+      nodeHex
+    };
 
     return group;
-  }, [activeFocusNode, activeGroupFilter, highlightNodes, selectedNode, showLabels, isDark, glowTexture]);
+  }, [showLabels, glowTexture, sharedSphereGeo]);
+
+  // 原地更新節點主題色彩、光暈與高亮/淡化狀態 (完全不重建 3D 幾何與物理佈局)
+  useEffect(() => {
+    const hasFilter = Boolean(activeFocusNode || activeGroupFilter);
+    const targetBg = isDark ? 'rgba(15, 23, 42, 0.72)' : 'rgba(180, 236, 242, 0.72)';
+
+    graphData.nodes.forEach((node) => {
+      const obj = node.__threeObj;
+      if (!obj || !obj.userData) return;
+      const { sphere, glowSprite, labelSprite, baseRadius } = obj.userData;
+      const isDimmed = hasFilter && !highlightNodes.has(node.id);
+      const isSelected = Boolean(selectedNode && selectedNode.id === node.id);
+      const effectiveRadius = isSelected ? baseRadius * 1.28 : baseRadius;
+
+      const nodeHex = node.color || (isDark ? '#00f5ff' : '#0284c7');
+      const baseColor = new THREE.Color(nodeHex);
+      const brighterNeonColor = baseColor.clone().lerp(new THREE.Color('#ffffff'), 0.28);
+
+      if (sphere) {
+        sphere.scale.setScalar(effectiveRadius);
+        if (sphere.material) {
+          sphere.material.color.set(nodeHex);
+          sphere.material.emissive.copy(isDark ? baseColor : brighterNeonColor);
+          sphere.material.opacity = isDimmed ? 0.16 : 0.96;
+          sphere.material.emissiveIntensity = isDark
+            ? (isSelected ? 0.8 : (isDimmed ? 0.06 : 0.42))
+            : (isSelected ? 0.55 : (isDimmed ? 0.04 : 0.28));
+        }
+      }
+
+      if (glowSprite) {
+        glowSprite.visible = !isDark;
+        if (!isDark) {
+          const glowSize = effectiveRadius * 3.8;
+          glowSprite.scale.set(glowSize, glowSize, 1);
+          if (glowSprite.material) {
+            glowSprite.material.color.copy(brighterNeonColor);
+            glowSprite.material.opacity = isDimmed ? 0.08 : (isSelected ? 0.92 : 0.65);
+          }
+        }
+      }
+
+      if (labelSprite) {
+        labelSprite.visible = !isDimmed || isSelected;
+        const targetColor = isDark
+          ? (isSelected ? '#ffe600' : '#f8fafc')
+          : (isSelected ? '#0369a1' : '#0f172a');
+        if (labelSprite.color !== targetColor) {
+          labelSprite.color = targetColor;
+        }
+        if (labelSprite.backgroundColor !== targetBg) {
+          labelSprite.backgroundColor = targetBg;
+        }
+        const targetHeight = isSelected ? 3.8 : 2.9;
+        if (labelSprite.textHeight !== targetHeight) {
+          labelSprite.textHeight = targetHeight;
+        }
+      }
+    });
+  }, [graphData, themedGroups, activeFocusNode, activeGroupFilter, highlightNodes, selectedNode, isDark]);
 
   // 關聯度進度條顏色輔助
   const getScoreBarColor = (pct) => {
@@ -570,7 +642,7 @@ const ForceGraph3DView = ({
         <div>
           <h3
             style={{
-              fontSize: '0.92rem',
+              fontSize: '0.95rem',
               fontWeight: '700',
               color: isDark ? '#f1f5f9' : '#0f172a',
               margin: '0 0 0.3rem 0',
@@ -624,7 +696,7 @@ const ForceGraph3DView = ({
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem' }}>
             <span style={{ fontSize: '0.82rem', fontWeight: '700', color: isDark ? '#e2e8f0' : '#1e293b' }}>
-              分類群組圖例 ({graphData.groups.length})
+              分類群組圖例 ({themedGroups.length})
             </span>
             {activeGroupFilter && (
               <button
@@ -643,7 +715,7 @@ const ForceGraph3DView = ({
             )}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', overflowY: 'auto', paddingRight: '2px' }}>
-            {graphData.groups.map((grp) => {
+            {themedGroups.map((grp) => {
               const isActive = activeGroupFilter === grp.name;
               return (
                 <button
@@ -957,7 +1029,7 @@ const ForceGraph3DView = ({
             pointerEvents: 'none'
           }}
         >
-          <span>節點：{graphData.nodes.length} 件次專利 ｜ 語意連線：{graphData.links.length} 條 ｜ 左鍵旋轉・滾輪縮放・點擊節點聚焦與展開分析</span>
+          <span>節點：{graphData.nodes.length} 件次專利 ｜ 語意連線：{graphData.links.length} 條 ｜ 左鍵旋轉・滾輪縮放・右鍵平移・點擊節點聚焦&展開分析</span>
         </div>
 
         {/* 3D Force Graph 畫布 (絕對定位隔離尺寸，避免 WebGL Canvas 反向撐住 Flex 容器) */}
@@ -968,7 +1040,7 @@ const ForceGraph3DView = ({
               width={dims.width}
               height={dims.height}
               graphData={graphData}
-              backgroundColor={isDark ? '#050816' : '#f8fafc'}
+              backgroundColor={isDark ? '#050816' : '#cbfdffff'}
               rendererConfig={{ preserveDrawingBuffer: true, antialias: true }}
               nodeThreeObject={nodeThreeObject}
               nodeThreeObjectExtend={false}
@@ -980,23 +1052,24 @@ const ForceGraph3DView = ({
               }
               linkColor={(link) => {
                 if (highlightLinks.has(link)) {
-                  return isDark ? '#ffe600' : '#0284c7';
+                  return isDark ? '#ffe600' : '#00b4ff';
                 }
                 if (activeFocusNode || activeGroupFilter) {
-                  return isDark ? 'rgba(0, 245, 255, 0.08)' : 'rgba(100, 116, 139, 0.1)';
+                  return isDark ? 'rgba(0, 245, 255, 0.08)' : 'rgba(14, 165, 233, 0.14)';
                 }
-                return isDark ? 'rgba(0, 245, 255, 0.42)' : 'rgba(100, 116, 139, 0.28)';
+                return isDark ? 'rgba(0, 245, 255, 0.42)' : 'rgba(14, 165, 233, 0.42)';
               }}
-              linkWidth={(link) => (highlightLinks.has(link) ? 2.6 : (isDark ? 0.9 : 0.7))}
+              linkWidth={(link) => (highlightLinks.has(link) ? 2.6 : (isDark ? 0.9 : 0.8))}
               linkOpacity={0.9}
               linkDirectionalParticles={(link) => (highlightLinks.has(link) ? 4 : 0)}
               linkDirectionalParticleWidth={2.6}
               linkDirectionalParticleSpeed={0.009}
-              linkDirectionalParticleColor={() => (isDark ? '#00f5ff' : '#0ea5e9')}
+              linkDirectionalParticleColor={() => (isDark ? '#00f5ff' : '#38bdf8')}
               onNodeHover={(node) => setHoverNode(node || null)}
               onNodeClick={handleNodeClick}
               onBackgroundClick={() => setSelectedNode(null)}
-              d3AlphaDecay={0.028}
+              warmupTicks={5}
+              d3AlphaDecay={0.04}
               d3VelocityDecay={0.35}
             />
           ) : (

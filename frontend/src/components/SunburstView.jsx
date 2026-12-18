@@ -13,8 +13,8 @@ const SortableItem = ({ id, name, theme }) => {
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    padding: '0.55rem 0.85rem',
-    margin: '0.3rem 0',
+    padding: '0.5rem 0.85rem',
+    margin: '0.1rem 0',
     background: theme === 'light' ? '#2c98ceff' : 'rgba(14, 165, 233, 0.25)',
     color: '#f8fafc',
     borderRadius: '0.5rem',
@@ -23,6 +23,7 @@ const SortableItem = ({ id, name, theme }) => {
     boxShadow: '0 4px 10px rgba(0, 0, 0, 0.25)',
     border: '1px solid rgba(56, 189, 248, 0.4)',
     fontWeight: '600',
+    fontSize: '0.9rem',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
