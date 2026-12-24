@@ -171,7 +171,7 @@ def identify_independent_claims(text: str):
     if provider == "openrouter":
         try:
             payload = {
-                "model": "google/gemini-2.5-flash",
+                "model": "google/gemini-3.1-flash-lite",
                 "messages": [{"role": "user", "content": prompt}],
                 **config_params
             }
@@ -186,7 +186,7 @@ def identify_independent_claims(text: str):
     else:
         client = get_genai_client()
         response = client.models.generate_content(
-            model='gemini-2.5-flash',
+            model='gemini-3.1-flash-lite',
             contents=prompt,
             config=types.GenerateContentConfig(**config_params)
         )
@@ -262,7 +262,7 @@ def extract_and_map_elements(claim_text: str, figures_list: list):
     if provider == "openrouter":
         try:
             payload = {
-                "model": "google/gemini-2.5-flash",
+                "model": "google/gemini-3.1-flash-lite",
                 "messages": [{"role": "user", "content": openrouter_content_array}],
                 **config_params
             }
@@ -274,7 +274,7 @@ def extract_and_map_elements(claim_text: str, figures_list: list):
     else:
         client = get_genai_client() # Move initialization here
         response = client.models.generate_content(
-            model='gemini-2.5-flash',
+            model='gemini-3.1-flash-lite',
             contents=contents,
             config=types.GenerateContentConfig(**config_params)
         )

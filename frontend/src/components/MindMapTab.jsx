@@ -5,7 +5,7 @@ import MindMapTree from './MindMapTree';
 import ColumnSelectionModal from './ColumnSelectionModal';
 import ClassificationSettingsModal from './ClassificationSettingsModal';
 import PublicationConflictModal from './PublicationConflictModal';
-import { Upload, Plus, Trash2, RotateCcw, ArrowLeft, Check, Sparkles, Search, Layers, HelpCircle, Edit2, X, Settings, TrendingUp, BarChart2, Sun, Moon, Globe } from 'lucide-react';
+import { Upload, Download, Plus, Trash2, RotateCcw, ArrowLeft, Check, Sparkles, Search, Layers, HelpCircle, Edit2, X, Settings, TrendingUp, BarChart2, Sun, Moon, Globe } from 'lucide-react';
 
 const HeatmapView = lazy(() => import('./HeatmapView'));
 const SunburstView = lazy(() => import('./SunburstView'));
@@ -1025,6 +1025,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
           <div
             className={`upload-container glass-panel ${isDragging ? 'dragging' : ''}`}
             style={{
+              position: 'relative',
               textAlign: 'center',
               padding: '4rem 2rem',
               borderRadius: '1.5rem',
@@ -1042,11 +1043,39 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
             <h2 style={{ fontSize: '1.8rem', marginBottom: '0.8rem' }}>Upload Excel Data for Patent Map</h2>
             <p style={{ color: 'var(--color-text-muted)', marginBottom: '2rem' }}>Drag and drop your file here, or click to browse. Excel formats are supported.</p>
             <div>
-              <label className="btn-primary" style={{ cursor: 'pointer', display: 'inline-flex', padding: '0.75rem 2rem', borderRadius: '0.75rem', background: 'var(--color-primary)', color: 'white', fontWeight: 'bold' }}>
+              <label className="btn-primary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', padding: '0.75rem 2rem', borderRadius: '0.75rem', background: 'var(--color-primary)', color: 'white', fontWeight: 'bold' }}>
                 Choose File
                 <input type="file" accept=".xlsx, .xls, .pdf" style={{ display: 'none' }} onChange={handleUpload} />
               </label>
             </div>
+            <a
+              href="/templates/專利分析平台_初始上傳範本.xlsx"
+              download="專利分析平台_初始上傳範本.xlsx"
+              onClick={(e) => e.stopPropagation()}
+              className="btn-secondary"
+              title="下載 DI Template 初始上傳 Excel 範本"
+              style={{
+                position: 'absolute',
+                right: '1.25rem',
+                bottom: '1.25rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                padding: '0.5rem 1rem',
+                borderRadius: '0.65rem',
+                background: 'rgba(255, 255, 255, 0.92)',
+                color: '#0369a1',
+                border: '1.5px solid #38bdf8',
+                fontSize: '0.85rem',
+                fontWeight: 'bold',
+                textDecoration: 'none',
+                cursor: 'pointer',
+                boxShadow: '0 2px 8px rgba(14, 165, 233, 0.15)'
+              }}
+            >
+              <Download size={16} />
+              <span>DI Template</span>
+            </a>
             {errorMessage && <p style={{ color: 'var(--color-error)', marginTop: '1.5rem', fontWeight: '500' }}>{errorMessage}</p>}
           </div>
         </div>

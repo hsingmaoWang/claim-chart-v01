@@ -126,7 +126,7 @@ async def safe_query_gemini_with_backoff(prompt, provider, client, response_sche
                 logger.info(f"[AI API] Calling OpenRouter (attempt {attempt+1}/{max_retries}) | prompt: {prompt_preview}...")
                 def call_api():
                     payload = {
-                        "model": "google/gemini-2.5-flash",
+                        "model": "google/gemini-3.1-flash-lite",
                         "messages": [{"role": "user", "content": prompt}],
                         "temperature": 0.1, "max_tokens": 8000,
                         **config_params
@@ -137,7 +137,7 @@ async def safe_query_gemini_with_backoff(prompt, provider, client, response_sche
                 logger.info(f"[AI API] OpenRouter responded successfully ({len(result)} chars).")
                 return result
             else:
-                logger.info(f"[AI API] Calling Gemini 2.5 Flash (attempt {attempt+1}/{max_retries}) | prompt: {prompt_preview}...")
+                logger.info(f"[AI API] Calling Gemini 3.1 Flash Lite (attempt {attempt+1}/{max_retries}) | prompt: {prompt_preview}...")
                 def call_api():
                     config_dict = {
                         "max_output_tokens": 8000,
@@ -145,7 +145,7 @@ async def safe_query_gemini_with_backoff(prompt, provider, client, response_sche
                         **config_params
                     }
                     return client.models.generate_content(
-                        model="gemini-2.5-flash", contents=prompt,
+                        model="gemini-3.1-flash-lite", contents=prompt,
                         config=config_dict
                     )
                 resp = await asyncio.to_thread(call_api)
@@ -198,7 +198,7 @@ ONLY output raw JSON. Do not include markdown blocks like ```json in the final r
         config_params = configure_response_format(CategoryGeneralization, provider)
         if provider == "openrouter":
             payload = {
-                "model": "google/gemini-2.5-flash",
+                "model": "google/gemini-3.1-flash-lite",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
                 **config_params
@@ -209,7 +209,7 @@ ONLY output raw JSON. Do not include markdown blocks like ```json in the final r
             if client is None:
                 client = get_genai_client()
             resp = client.models.generate_content(
-                model="gemini-2.5-flash", contents=prompt,
+                model="gemini-3.1-flash-lite", contents=prompt,
                 config={"temperature": 0.1, "response_mime_type": "application/json"}
             )
             response_text = resp.text
@@ -363,7 +363,7 @@ def query_definitions_for_taxonomy(taxonomy: dict, provider: str, client=None) -
         response_text = ""
         if provider == "openrouter":
             payload = {
-                "model": "google/gemini-2.5-flash",
+                "model": "google/gemini-3.1-flash-lite",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
                 "max_tokens": 16000,
@@ -380,7 +380,7 @@ def query_definitions_for_taxonomy(taxonomy: dict, provider: str, client=None) -
                 **config_params
             }
             resp = client.models.generate_content(
-                model="gemini-2.5-flash", contents=prompt,
+                model="gemini-3.1-flash-lite", contents=prompt,
                 config=config_dict
             )
             response_text = resp.text
@@ -534,7 +534,7 @@ def query_gemini_stage1(text_content: str, config: MindMapConfig, df=None):
         response_text = ""
         if provider == "openrouter":
             payload = {
-                "model": "google/gemini-2.5-flash",
+                "model": "google/gemini-3.1-flash-lite",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1, "max_tokens": 8000,
                 **config_params
@@ -548,7 +548,7 @@ def query_gemini_stage1(text_content: str, config: MindMapConfig, df=None):
                 **config_params
             }
             resp = client.models.generate_content(
-                model="gemini-2.5-flash", contents=prompt,
+                model="gemini-3.1-flash-lite", contents=prompt,
                 config=config_dict
             )
             response_text = resp.text
@@ -2094,7 +2094,7 @@ def execute_batch_mapping(df, taxonomy, provider, client=None):
             response_text = ""
             if provider == "openrouter":
                 payload = {
-                    "model": "google/gemini-2.5-flash",
+                    "model": "google/gemini-3.1-flash-lite",
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": 0.1, "max_tokens": 8000,
                     **config_params
@@ -2108,7 +2108,7 @@ def execute_batch_mapping(df, taxonomy, provider, client=None):
                     **config_params
                 }
                 resp = client.models.generate_content(
-                    model="gemini-2.5-flash", contents=prompt,
+                    model="gemini-3.1-flash-lite", contents=prompt,
                     config=config_dict
                 )
                 response_text = resp.text

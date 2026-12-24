@@ -21,14 +21,40 @@
     }
   ],
   "routes": [
-    { "src": "/api/debug", "dest": "/api/debug.py" },
-    { "src": "/api/(.*)", "dest": "/api/index.py" },
-    { "src": "/assets/(.*)", "dest": "/frontend/assets/$1" },
-    { "src": "/images/(.*)", "dest": "/frontend/images/$1" },
-    { "src": "/favicon.svg", "dest": "/frontend/favicon.svg" },
-    { "src": "/icons.svg", "dest": "/frontend/icons.svg" },
-    { "handle": "filesystem" },
-    { "src": "/(.*)", "dest": "/frontend/index.html" }
+    {
+      "src": "/api/debug",
+      "dest": "/api/debug.py"
+    },
+    {
+      "src": "/api/(.*)",
+      "dest": "/api/index.py"
+    },
+    {
+      "src": "/assets/(.*)",
+      "dest": "/frontend/assets/$1"
+    },
+    {
+      "src": "/images/(.*)",
+      "dest": "/frontend/images/$1"
+    },
+    {
+      "src": "/templates/(.*)",
+      "dest": "/frontend/templates/$1"
+    },
+    {
+      "src": "/favicon.svg",
+      "dest": "/frontend/favicon.svg"
+    },
+    {
+      "src": "/icons.svg",
+      "dest": "/frontend/icons.svg"
+    },
+    {
+      "handle": "filesystem"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/frontend/index.html"
+    }
   ]
 }
-
