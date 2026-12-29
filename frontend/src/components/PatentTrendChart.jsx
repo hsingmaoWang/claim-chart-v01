@@ -537,8 +537,35 @@ const PatentTrendChart = ({ treeData, onCaptureReady, authState }) => {
 
   // Plotly layout configuration
   const layout = useMemo(() => {
-    const { maxY } = trendData;
+    const { maxY, allYears = [] } = trendData;
     const yTop = Math.max(10, Math.ceil(maxY * 1.15));
+    const yearCount = allYears.length;
+
+    // 依年份數量自動調整 X 軸角度與顯示間隔，避免年份過多時重疊
+    let xTickAngle = 0;
+    let xTickStep = 1;
+    let bottomMargin = 70;
+    if (yearCount > 60) {
+      xTickAngle = -90;
+      xTickStep = Math.ceil(yearCount / 50);
+      bottomMargin = 95;
+    } else if (yearCount > 35) {
+      xTickAngle = -90;
+      bottomMargin = 95;
+    } else if (yearCount > 18) {
+      xTickAngle = -45;
+      bottomMargin = 90;
+    }
+
+    const xTickConfig = xTickStep > 1
+      ? {
+          tickmode: 'array',
+          tickvals: allYears.filter((_, i) => i % xTickStep === 0).map(String)
+        }
+      : {
+          tickmode: 'linear',
+          dtick: 1
+        };
 
     return {
       title: {
@@ -557,7 +584,7 @@ const PatentTrendChart = ({ treeData, onCaptureReady, authState }) => {
       bargroupgap: 0.05,
       paper_bgcolor: isDark ? '#0f172a' : '#ffffff',
       plot_bgcolor: isDark ? '#0f172a' : '#ffffff',
-      margin: { t: 95, r: 40, b: 70, l: 70 },
+      margin: { t: 95, r: 40, b: bottomMargin, l: 70 },
       legend: {
         orientation: 'h',
         x: 0.98,
@@ -572,10 +599,13 @@ const PatentTrendChart = ({ treeData, onCaptureReady, authState }) => {
       xaxis: {
         title: {
           text: '<b>年份</b>',
-          font: { size: 18, color: isDark ? '#94a3b8' : '#64748b' }
+          font: { size: 18, color: isDark ? '#94a3b8' : '#64748b' },
+          standoff: 12
         },
         type: 'category',
-        tickangle: 0,
+        tickangle: xTickAngle,
+        automargin: true,
+        ...xTickConfig,
         zeroline: false,
         gridcolor: isDark ? 'rgba(255,255,255,0.06)' : '#f1f5f9',
         gridwidth: 1,

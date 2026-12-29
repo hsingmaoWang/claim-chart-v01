@@ -5,6 +5,7 @@ import { Sun, Moon, Layers, Filter } from 'lucide-react';
 import { DndContext, closestCenter } from '@dnd-kit/core';
 import { SortableContext, arrayMove, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { mergePatentsByAppAndPub } from '../utils/patentUtils';
 
 const Plot = createPlotlyComponent(Plotly);
 
@@ -212,16 +213,26 @@ const SunburstView = ({
       });
     };
 
-    // Populate all patents into tree
-    patentsArray.forEach(patent => {
-      const pubNo = patent['專利公開公告號'] || Math.random().toString();
-      nodeMap.get('root').patentsMap.set(pubNo, patent);
-      addPatentToSunburst('root', [], patent, 0, pubNo);
+    // Populate all patents into tree (不針對專利公開公告號合併去重，以資料列索引為唯一識別)
+    patentsArray.forEach((patent, idx) => {
+      const rowKey = String(idx);
+      nodeMap.get('root').patentsMap.set(rowKey, patent);
+      addPatentToSunburst('root', [], patent, 0, rowKey);
     });
 
     const nodesList = Array.from(nodeMap.values());
+    const rootDedupPatents = mergePatentsByAppAndPub(patentsArray);
     nodesList.forEach(node => {
-      node.realCount = node.patentsMap.size;
+      if (node.id === 'root') {
+        // 圓心區域顯示的專利「件數」維持公開公告號合併去重
+        node.dedupedPatents = rootDedupPatents;
+        node.realCount = rootDedupPatents.length;
+      } else {
+        // 各單一分類節點內部獨立進行專利公開公告號合併去重統計（上階與下階互相獨立）
+        const deduped = mergePatentsByAppAndPub(Array.from(node.patentsMap.values()));
+        node.dedupedPatents = deduped;
+        node.realCount = deduped.length;
+      }
     });
 
     // Requirement 1: Recursively compute normalized visual values top-down for exact parent-child boundary alignment
@@ -263,7 +274,7 @@ const SunburstView = ({
       const formattedLabel = node.id === 'root' ? `<b>${node.name}<b><br><br>${node.realCount} 件` : `${node.name}<br>${node.realCount}`;
       labels.push(formattedLabel);
 
-      patentsListPerNode.push(Array.from(node.patentsMap.values()));
+      patentsListPerNode.push(node.dedupedPatents || Array.from(node.patentsMap.values()));
       nodeObjects.push(node);
     });
 

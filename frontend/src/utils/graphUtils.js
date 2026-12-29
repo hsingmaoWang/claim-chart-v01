@@ -38,6 +38,71 @@ const LIGHT_GROUP_PALETTE = [
   '#e838b5'  // Bright Fuchsia Pink (between #c026d3 & #f72585)
 ];
 
+const hexToRgb = (hex) => {
+  const clean = String(hex || '').replace('#', '');
+  const num = parseInt(clean.length === 3
+    ? clean.split('').map((c) => c + c).join('')
+    : clean, 16);
+  if (Number.isNaN(num)) return { r: 0, g: 186, b: 232 };
+  return {
+    r: (num >> 16) & 255,
+    g: (num >> 8) & 255,
+    b: num & 255
+  };
+};
+
+const rgbToHex = (r, g, b) => {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return '#' + [clamp(r), clamp(g), clamp(b)]
+    .map((v) => v.toString(16).padStart(2, '0'))
+    .join('');
+};
+
+/**
+ * 依群組索引從色盤取得顏色。
+ * 當群組數目大於色盤顏色數目時，不單純重複色盤，而是自動在原設定顏色間進行
+ * RGB 比例混色與顏色深度（明暗）變化，確保各群組皆具辨識度。
+ */
+export const getGroupColorFromPalette = (palette, groupIndex, theme = 'dark') => {
+  const len = palette.length;
+  if (len === 0) return '#00bae8';
+  const safeIdx = Math.max(0, Number(groupIndex) || 0);
+  if (safeIdx < len) {
+    return palette[safeIdx];
+  }
+
+  const cycle = Math.floor(safeIdx / len); // 1, 2, 3, ...
+  const baseIdx = safeIdx % len;
+  const nextIdx = (baseIdx + 1) % len;
+
+  const c1 = hexToRgb(palette[baseIdx]);
+  const c2 = hexToRgb(palette[nextIdx]);
+
+  // 使用黃金比例序列在相鄰色盤間取得不重複的 RGB 混色比例 [0.15, 0.85]
+  const blendT = ((cycle * 0.61803398875) % 0.7) + 0.15;
+  let r = c1.r + (c2.r - c1.r) * blendT;
+  let g = c1.g + (c2.g - c1.g) * blendT;
+  let b = c1.b + (c2.b - c1.b) * blendT;
+
+  // 依輪次交替調整顏色深度（加深 / 調亮 / 維持）
+  const depthMode = cycle % 3;
+  if (depthMode === 1) {
+    // 加深顏色深度（夜間模式適度保留亮度避免過暗）
+    const factor = theme === 'dark' ? 0.8 : 0.78;
+    r *= factor;
+    g *= factor;
+    b *= factor;
+  } else if (depthMode === 2) {
+    // 調亮顏色（往白色混色）
+    const tint = theme === 'dark' ? 0.25 : 0.2;
+    r = r + (255 - r) * tint;
+    g = g + (255 - g) * tint;
+    b = b + (255 - b) * tint;
+  }
+
+  return rgbToHex(r, g, b);
+};
+
 const TITLE_CANDIDATES = [
   'Title', 'title', 'Patent Title', '專利名稱', '發明名稱', '名稱', '標題', 'Title (Translated)(English)'
 ];
@@ -211,7 +276,7 @@ export const buildForceGraphData = (patentsArray, levelHierarchy = [], options =
       const groupIndex = (groupIndexMap && groupIndexMap.has(groupName))
         ? groupIndexMap.get(groupName)
         : groupSet.size;
-      const color = palette[groupIndex % palette.length];
+      const color = getGroupColorFromPalette(palette, groupIndex, theme);
       groupSet.set(groupName, { name: groupName, count: 0, color, groupIndex });
     }
     const groupMeta = groupSet.get(groupName);
@@ -491,7 +556,7 @@ export const summarizePatentGroups = (patentsArray, levelHierarchy = [], options
         name: groupName,
         count: 0,
         groupIndex,
-        color: palette[groupIndex % palette.length],
+        color: getGroupColorFromPalette(palette, groupIndex, theme),
         pathKey: groupName,
         childrenMap: new Map(),
         leafKeysSet: new Set()
@@ -589,7 +654,7 @@ export const applyGraphThemeColors = (graphData, theme = 'dark') => {
   const palette = theme === 'dark' ? DARK_GROUP_PALETTE : LIGHT_GROUP_PALETTE;
   const groups = (graphData.groups || []).map((g, idx) => ({
     ...g,
-    color: palette[(g.groupIndex ?? idx) % palette.length]
+    color: getGroupColorFromPalette(palette, g.groupIndex ?? idx, theme)
   }));
   const groupColorMap = new Map(groups.map(g => [g.name, g.color]));
   graphData.nodes.forEach((n) => {

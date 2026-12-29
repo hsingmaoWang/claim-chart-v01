@@ -22,12 +22,20 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
   const prevAppStateRef = useRef('idle');
   const [viewMode, setViewMode] = useState('tree'); // 'tree', 'heatmap', 'lifecycle', 'country', 'trend', or 'ipc'
   const [hierarchyType, setHierarchyType] = useState('mindmap'); // 'mindmap' or 'sunburst'
+  const [hasOpened3DGraph, setHasOpened3DGraph] = useState(false);
   const [treeTheme, setTreeTheme] = useState('light'); // default: light (day) mode for tree & sunburst
   const [showOtherCategories, setShowOtherCategories] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
   const [fileInfo, setFileInfo] = useState(null);
   const [treeData, setTreeData] = useState(null);
   const [loaderMessage, setLoaderMessage] = useState('AI is analyzing and modeling patent taxonomy tree (Stage 1)...');
+  const [loaderProgress, setLoaderProgress] = useState(null);
+
+  useEffect(() => {
+    if (viewMode === 'tree' && hierarchyType === '3d-graph') {
+      setHasOpened3DGraph(true);
+    }
+  }, [viewMode, hierarchyType]);
 
   // 最先進入繪圖頁面時，自動將繪圖容器捲動至視窗上下置中位置，並於瀏覽器閒置時預載 3D 圖譜模組
   useEffect(() => {
@@ -209,6 +217,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
     if (!file) return;
 
     setAppState('preprocessing');
+    setLoaderProgress(null);
     setLoaderMessage('正在讀取專利 Excel 欄位資訊...');
     setErrorMessage('');
 
@@ -260,6 +269,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
   const handleConfirmPublicationConflicts = async (resolutions) => {
     if (!publicationConflictData) return;
     setAppState('preprocessing');
+    setLoaderProgress(null);
     setLoaderMessage('正在校正專利公開公告號並標記藍色字體...');
     setIsConflictModalOpen(false);
 
@@ -306,6 +316,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
 
   const executePreprocess = async (selectedCols, isScreeningEnabled, criteriaText) => {
     setAppState('preprocessing');
+    setLoaderProgress(0);
     setLoaderMessage('AI 正在啟動專利讀取與預處理任務...');
     setErrorMessage('');
 
@@ -351,9 +362,11 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
             const pct = statusData.total_count > 0
               ? Math.min(100, Math.round((statusData.completed_count / statusData.total_count) * 100))
               : 0;
-            setLoaderMessage(`AI 正在進行專利資料讀取與 AI 預處理 (${pct}%)...`);
+            setLoaderProgress(pct);
+            setLoaderMessage('AI 正在進行專利資料讀取與 AI 預處理...');
           } else if (statusData.status === 'completed') {
             clearInterval(pollInterval);
+            setLoaderProgress(100);
             if (statusData.result && statusData.result.is_bypass) {
               setBypassDialog({ tree_data: statusData.result.tree_data });
             } else {
@@ -453,6 +466,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
     }
 
     setAppState('processing');
+    setLoaderProgress(null);
     setLoaderMessage('AI 正在依據初篩落入專利分析並建模全域分類樹 (Stage 1)...');
     setErrorMessage('');
 
@@ -601,7 +615,8 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
     if (!fileInfo) return;
     setResumeDialog(null);
     setAppState('processing_stage2');
-    setLoaderMessage('AI 正在啟動專利分類與映射任務 (已完成 0%)...');
+    setLoaderProgress(0);
+    setLoaderMessage('AI 正在啟動專利分類與映射任務...');
     setErrorMessage('');
 
     try {
@@ -637,11 +652,13 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
             const stageLabel = statusData.stage === 2
               ? `階段 2/2 技術3階細分映射`
               : `階段 1/2 全域分類標籤映射`;
-            setLoaderMessage(`AI 正在進行${stageLabel} (已完成 ${pct}%)...`);
+            setLoaderProgress(pct);
+            setLoaderMessage(`AI 正在進行${stageLabel}...`);
           } else if (statusData.status === 'completed') {
             clearInterval(pollInterval);
 
             // 任務完成！向後端拿取最終結果
+            setLoaderProgress(100);
             setLoaderMessage('正在載入最終心智圖結構...');
             const finalResp = await fetch('/api/mindmap/generate_stage2', {
               method: 'POST',
@@ -751,6 +768,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
     setTreeData(null);
     setFileInfo(null);
     setErrorMessage('');
+    setHasOpened3DGraph(false);
   };
 
   const handleResetStage1 = () => {
@@ -1204,7 +1222,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
       {appState === 'preprocessing' && (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div className="processing-section glass-panel" style={{ padding: '5rem 3rem', borderRadius: '1.5rem', border: '1px solid var(--color-border)', background: 'var(--color-surface)', textAlign: 'center', width: '100%', maxWidth: '600px' }}>
-            <Loader statusMessage={loaderMessage} />
+            <Loader statusMessage={loaderMessage} progress={loaderProgress} />
           </div>
         </div>
       )}
@@ -1338,7 +1356,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
       {appState === 'processing' && (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div className="processing-section glass-panel" style={{ padding: '5rem 3rem', borderRadius: '1.5rem', border: '1px solid var(--color-border)', background: 'var(--color-surface)', textAlign: 'center', width: '100%', maxWidth: '600px' }}>
-            <Loader statusMessage={loaderMessage} />
+            <Loader statusMessage={loaderMessage} progress={loaderProgress} />
           </div>
         </div>
       )}
@@ -1346,7 +1364,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
       {appState === 'processing_stage2' && (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div className="processing-section glass-panel" style={{ padding: '5rem 3rem', borderRadius: '1.5rem', border: '1px solid var(--color-border)', background: 'var(--color-surface)', textAlign: 'center', width: '100%', maxWidth: '600px' }}>
-            <Loader statusMessage={loaderMessage} />
+            <Loader statusMessage={loaderMessage} progress={loaderProgress} />
           </div>
         </div>
       )}
@@ -2000,8 +2018,8 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
                 </Suspense>
               </div>
 
-              {viewMode === 'tree' && hierarchyType === '3d-graph' && (
-                <div style={{ width: '100%', height: '100%' }}>
+              {hasOpened3DGraph && (
+                <div style={{ display: (viewMode === 'tree' && hierarchyType === '3d-graph') ? 'block' : 'none', width: '100%', height: '100%' }}>
                   <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', minHeight: '600px', color: 'var(--color-text-muted)', fontSize: '1rem' }}>載入 3D 知識圖譜中...</div>}>
                     <ForceGraph3DView
                       treeData={treeData}
@@ -2009,7 +2027,7 @@ const MindMapTab = ({ authState, getAuthHeaders }) => {
                       setLevelHierarchy={setLevelHierarchy}
                       showOtherCategories={showOtherCategories}
                       setShowOtherCategories={setShowOtherCategories}
-                      onCaptureReady={setCaptureImage}
+                      onCaptureReady={(viewMode === 'tree' && hierarchyType === '3d-graph') ? setCaptureImage : undefined}
                       authState={authState}
                       theme={treeTheme}
                       setTheme={setTreeTheme}

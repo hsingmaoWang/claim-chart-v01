@@ -6,6 +6,7 @@ import { SortableContext, arrayMove, verticalListSortingStrategy, useSortable } 
 import { CSS } from '@dnd-kit/utilities';
 import { Transformer } from 'markmap-lib';
 import { Markmap } from 'markmap-view';
+import { mergePatentsByAppAndPub } from '../utils/patentUtils';
 
 const transformer = new Transformer();
 
@@ -53,8 +54,8 @@ const buildTreeData = (patents, levels, title, showOtherCategories = true) => {
     if (!patents || !Array.isArray(patents)) return root;
 
     const addPatentToTree = (currentNode, patent, levelsIdx) => {
-        // Track patent at every level node it passes through
-        if (!currentNode.patents.some(p => p["專利公開公告號"] === patent["專利公開公告號"])) {
+        // 不針對專利公開公告號合併去重，保留每筆資料列 (僅避免同一資料物件重複寫入同一節點)
+        if (!currentNode.patents.includes(patent)) {
             currentNode.patents.push(patent);
         }
 
@@ -98,8 +99,9 @@ const buildTreeData = (patents, levels, title, showOtherCategories = true) => {
 
     const updateCountsAndIds = (node, pathId) => {
         node._id = pathId;
-        // Use the count of unique patents at this specific node level
-        node.count = node.patents ? node.patents.length : 0;
+        // 在各單一分類節點內部獨立進行專利公開公告號合併去重統計（上階與下階互相獨立）
+        node.patents = mergePatentsByAppAndPub(node.patents || []);
+        node.count = node.patents.length;
 
         if (node.children && node.children.length > 0) {
             node.children.forEach((child, i) => updateCountsAndIds(child, `${pathId}-${i}`));

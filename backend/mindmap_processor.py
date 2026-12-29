@@ -1177,13 +1177,13 @@ def classify_excel_columns(df):
     
     # 核心必要欄位 (鎖定必選)
     required_keywords = [
-        "publication number", "專利號", "號",
+        "publication number", "專利號",
         "title", "標題", "名稱",
         "abstract", "摘要",
         "dwpi novelty", "新穎性",
         "dwpi use", "用途",
         "dwpi advantage", "優點",
-        "first claim", "claim", "申請專利範圍", "權利要求"
+        "first claim", "申請專利範圍", "權利要求"
     ]
     
     required_cols = []
@@ -1204,7 +1204,7 @@ def classify_excel_columns(df):
     selectable_cols = [c for c in all_cols if c not in ai_cols and c not in required_cols]
     
     # 推薦欄位 (智慧預先打勾的分析欄位)
-    rec_keywords = ["年", "人", "分類", "國", "date", "year", "applicant", "assignee", "ipc subgroup", "cpc", "country", "family id", "技術", "應用", "功效"]
+    rec_keywords = ["年", "人", "分類", "國", "application number", "application date", "publication date", "publication country code", "assignee - original - country/region", "assignee/applicant", "optimized assignee", "parent", "ipc subgroup", "cpc", "family id", "技術", "應用", "功效"]
     recommended_cols = [c for c in selectable_cols if any(k in c.lower() for k in rec_keywords)]
     
     return {
@@ -1479,6 +1479,42 @@ class ResolveConflictsPayload(BaseModel):
     resolutions: List[ConflictResolutionItem]
 
 
+def save_processed_df_preserving_sheets(file_path: str, df_processed: pd.DataFrame) -> None:
+    """
+    將公開公告合併後的 DataFrame 寫回 Excel 檔案。
+    若檔案包含額外工作表（如已分析 Excel 檔案的「分類標籤定義」、「IPC分類」），
+    僅更新主資料工作表內容，完整保留其他工作表（包含 E1 根節點名稱等中繼資訊）。
+    """
+    try:
+        from openpyxl import load_workbook
+        wb = load_workbook(file_path)
+        if "分類標籤定義" in wb.sheetnames or len(wb.sheetnames) > 1:
+            target_sheet = "專利映射結果" if "專利映射結果" in wb.sheetnames else wb.sheetnames[0]
+            ws = wb[target_sheet]
+            if ws.max_row and ws.max_row >= 1:
+                ws.delete_rows(1, ws.max_row)
+            ws.append([str(col) for col in df_processed.columns])
+            for row in df_processed.itertuples(index=False, name=None):
+                clean_row = []
+                for val in row:
+                    if pd.isna(val):
+                        clean_row.append(None)
+                    elif hasattr(val, "to_pydatetime"):
+                        clean_row.append(val.to_pydatetime())
+                    elif hasattr(val, "item"):
+                        clean_row.append(val.item())
+                    else:
+                        clean_row.append(val)
+                ws.append(clean_row)
+            wb.save(file_path)
+            wb.close()
+            return
+        wb.close()
+    except Exception as e:
+        logger.warning(f"Failed to preserve extra sheets when saving {file_path}, falling back to to_excel: {e}")
+    df_processed.to_excel(file_path, index=False)
+
+
 @router.post("/api/mindmap/resolve_publication_conflicts")
 async def resolve_publication_conflicts(payload: ResolveConflictsPayload):
     """
@@ -1504,7 +1540,7 @@ async def resolve_publication_conflicts(payload: ResolveConflictsPayload):
 
     df_processed, patent_processing_info = patent_processor.process_patent_dataframe_with_skill(df)
     if patent_processing_info.get("pub_merge_performed") and patent_processing_info.get("dedup_count", 0) > 0:
-        df_processed.to_excel(file_path, index=False)
+        save_processed_df_preserving_sheets(file_path, df_processed)
         reapply_blue_fonts_to_excel(file_path, modified_pubs)
 
     column_info = classify_excel_columns(df_processed)
@@ -1568,7 +1604,7 @@ async def preview_excel_columns(file: UploadFile = File(...)):
 
         # 若進行了公開公告合併且有去重，將合併後之 DataFrame 回寫覆蓋暫存檔案，確保後續預處理與分析基於合併後之資料集
         if patent_processing_info.get("pub_merge_performed") and patent_processing_info.get("dedup_count", 0) > 0:
-            df_processed.to_excel(file_path, index=False)
+            save_processed_df_preserving_sheets(file_path, df_processed)
             if dual_check.get("has_dual_columns"):
                 mod_pubs = [item["val"] for item in dual_check.get("auto_filled_items", [])]
                 reapply_blue_fonts_to_excel(file_path, mod_pubs)
@@ -1632,7 +1668,7 @@ async def preprocess_patent_file(
                 df_direct = extract_patents_from_excel(file_path)
                 df_direct_processed, direct_proc_info = patent_processor.process_patent_dataframe_with_skill(df_direct)
                 if direct_proc_info.get("pub_merge_performed") and direct_proc_info.get("dedup_count", 0) > 0:
-                    df_direct_processed.to_excel(file_path, index=False)
+                    save_processed_df_preserving_sheets(file_path, df_direct_processed)
             except Exception as e_proc:
                 logger.warning(f"Direct upload patent processing warning: {e_proc}")
         else:
